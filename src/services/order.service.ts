@@ -1152,7 +1152,10 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
             type: "ORDER",
             title: "New Order Confirmed",
             message: `A new order has been confirmed and is ready for processing.`,
-            targetType: "EMPLOYEE",
+            // Vendor recipient — the previous EMPLOYEE target carried a vendor
+            // id, so the alert never reached the store. Vendor notifications
+            // key on the vendor id (same as payouts/subscriptions).
+            targetType: "VENDOR",
             targetId: vo.vendor.id,
             orderId: order.id,
           },

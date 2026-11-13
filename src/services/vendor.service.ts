@@ -1383,21 +1383,25 @@ async requestReVerification(vendorId: string) {
       orderBy: { paidAt: "desc" },
     });
 
-    const orderSummary = await prisma.order.aggregate({
+    // Order has no vendorId — per-vendor revenue lives on VendorOrder.
+    const orderSummary = await prisma.vendorOrder.aggregate({
       where: { vendorId, status: "DELIVERED" },
-      _sum: { totalAmount: true },
+      _sum: { subtotal: true },
     });
 
-    const totalRevenue = orderSummary._sum.totalAmount || 0;
+    const totalRevenue = orderSummary._sum.subtotal?.toNumber() ?? 0;
+    const totalPending =
+      payouts.find((p) => p.status === "PENDING")?._sum.amount ?? 0;
     const totalPaid =
-      payouts.find((p) => p.status === "PAID")?._sum.amount || 0;
+      payouts.find((p) => p.status === "PAID")?._sum.amount ?? 0;
+    const totalFailed =
+      payouts.find((p) => p.status === "FAILED")?._sum.amount ?? 0;
 
     return {
       vendorId,
-      totalPending:
-        payouts.find((p) => p.status === "PENDING")?._sum.amount || 0,
+      totalPending,
       totalPaid,
-      totalFailed: payouts.find((p) => p.status === "FAILED")?._sum.amount || 0,
+      totalFailed,
       lastPayoutDate: lastPayout?.paidAt ?? undefined,
       currentBalance: totalRevenue - totalPaid,
     };
@@ -1452,18 +1456,52 @@ async requestReVerification(vendorId: string) {
 
     if (!performance) return null;
 
-    const orders = await prisma.order.groupBy({
-      by: ["status"],
-      where: { vendorId },
-      _count: true,
-    });
+    // Order has no vendorId; every vendor-scoped number comes from the
+    // VendorOrder rows (one per vendor per master order).
+    const now = new Date();
+    const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const previousMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
 
-    const completedOrders =
-      orders.find((o) => o.status === "DELIVERED")?._count || 0;
-    const cancelledOrders =
-      orders.find((o) => o.status === "CANCELLED")?._count || 0;
-    const returnedOrders =
-      orders.find((o) => o.status === "RETURNED")?._count || 0;
+    const [statusCounts, returnedRows, currentMonth, previousMonth] =
+      await Promise.all([
+        prisma.vendorOrder.groupBy({
+          by: ["status"],
+          where: { vendorId },
+          _count: { _all: true },
+        }),
+        prisma.vendorReturn.findMany({
+          where: { vendorId, status: "CONFIRMED" },
+          distinct: ["vendorOrderId"],
+          select: { vendorOrderId: true },
+        }),
+        prisma.vendorOrder.aggregate({
+          where: {
+            vendorId,
+            status: "DELIVERED",
+            deliveredAt: { gte: currentMonthStart },
+          },
+          _sum: { subtotal: true },
+        }),
+        prisma.vendorOrder.aggregate({
+          where: {
+            vendorId,
+            status: "DELIVERED",
+            deliveredAt: { gte: previousMonthStart, lt: currentMonthStart },
+          },
+          _sum: { subtotal: true },
+        }),
+      ]);
+
+    const countOf = (status: string) =>
+      statusCounts.find((row) => row.status === status)?._count._all ?? 0;
+
+    const currentRevenue = currentMonth._sum.subtotal?.toNumber() ?? 0;
+    const previousRevenue = previousMonth._sum.subtotal?.toNumber() ?? 0;
+    // No previous-month revenue means growth is undefined, never a fake 0%.
+    const monthlyGrowth =
+      previousRevenue > 0
+        ? Math.round(((currentRevenue - previousRevenue) / previousRevenue) * 10000) / 100
+        : null;
 
     return {
       vendorId,
@@ -1471,48 +1509,51 @@ async requestReVerification(vendorId: string) {
       totalOrders: performance.totalOrders,
       fulfillmentRatePct: performance.fulfillmentRatePct,
       avgRating: performance.avgRating,
-      monthlyGrowth: 0,
-      completedOrders,
-      cancelledOrders,
-      returnedOrders,
+      monthlyGrowth,
+      completedOrders: countOf("DELIVERED"),
+      cancelledOrders: countOf("CANCELLED"),
+      returnedOrders: returnedRows.length,
     };
   }
 
   async updateVendorPerformance(vendorId: string) {
-    const [orderStats, avgRating] = await Promise.all([
-      prisma.order.aggregate({
-        where: { vendorId },
-        _sum: { totalAmount: true },
-        _count: true,
+    const [totalOrders, delivered, avgRating] = await Promise.all([
+      prisma.vendorOrder.count({ where: { vendorId } }),
+      prisma.vendorOrder.aggregate({
+        where: { vendorId, status: "DELIVERED" },
+        _sum: { subtotal: true },
+        _count: { _all: true },
       }),
       prisma.review.aggregate({
-       where: { product: { vendorId }, ...publishedReviewFilter() },
+        where: { product: { vendorId }, ...publishedReviewFilter() },
         _avg: { rating: true },
       }),
     ]);
 
-    const deliveredOrders = await prisma.order.count({
-      where: { vendorId, status: "DELIVERED" },
-    });
-
-    const fulfillmentRate =
-      orderStats._count > 0 ? (deliveredOrders / orderStats._count) * 100 : 100;
+    const deliveredOrders = delivered._count._all;
+    const totalSales = delivered._sum.subtotal?.toNumber() ?? 0;
+    // 0 orders = 0%, not the old fake 100%.
+    const fulfillmentRatePct =
+      totalOrders > 0
+        ? Math.round((deliveredOrders / totalOrders) * 10000) / 100
+        : 0;
+    const avgRatingValue = avgRating._avg.rating ?? 0;
 
     return await prisma.vendorPerformance.upsert({
       where: { vendorId },
       update: {
-        totalSales: orderStats._sum.totalAmount || 0,
-        totalOrders: orderStats._count,
-        fulfillmentRatePct: fulfillmentRate,
-        avgRating: avgRating._avg.rating || 0,
+        totalSales,
+        totalOrders,
+        fulfillmentRatePct,
+        avgRating: avgRatingValue,
         lastCalculatedAt: new Date(),
       },
       create: {
         vendorId,
-        totalSales: orderStats._sum.totalAmount || 0,
-        totalOrders: orderStats._count,
-        fulfillmentRatePct: fulfillmentRate,
-        avgRating: avgRating._avg.rating || 0,
+        totalSales,
+        totalOrders,
+        fulfillmentRatePct,
+        avgRating: avgRatingValue,
         lastCalculatedAt: new Date(),
       },
     });
@@ -1524,7 +1565,8 @@ async requestReVerification(vendorId: string) {
 
   async detectFraud(vendorId: string): Promise<FraudDetectionResult> {
     const [orders, vendor] = await Promise.all([
-      prisma.order.findMany({
+      // Vendor-scoped orders are VendorOrder rows (Order has no vendorId).
+      prisma.vendorOrder.findMany({
         where: { vendorId },
         include: { items: { include: { variant: true } } },
       }),
@@ -1538,7 +1580,7 @@ async requestReVerification(vendorId: string) {
     const declineRate =
       totalOrders > 0 ? (cancelledOrders / totalOrders) * 100 : 0;
 
-    const prices = orders.flatMap((o) => o.items.map((i) => i.price));
+    const prices = orders.flatMap((o) => o.items.map((i) => i.price.toNumber()));
     const avgPrice =
       prices.length > 0 ? prices.reduce((a, b) => a + b, 0) / prices.length : 0;
     const maxPrice = Math.max(...prices, 0);

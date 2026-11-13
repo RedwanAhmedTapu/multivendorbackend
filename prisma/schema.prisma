@@ -579,6 +579,9 @@ model VendorDocument {
   title              String
   filePath           String
   verificationStatus DocumentVerificationStatus @default(PENDING)
+  /// Admin-supplied reason when a document is REJECTED (Phase 0 fix: the
+  /// service already wrote this field before the column existed).
+  rejectionReason    String?
   createdAt          DateTime                   @default(now())
   updatedAt          DateTime                   @updatedAt
   vendor             Vendor                     @relation(fields: [vendorId], references: [id], onDelete: Cascade)
@@ -3749,7 +3752,14 @@ model SupportTicket {
   status       TicketStatus    @default(OPEN)
   priority     TicketPriority  @default(MEDIUM)
   category     String?
+  /// Deprecated: legacy Int order id. Order.id is a cuid String, so this column
+  /// never matched a real order. Kept (not backfilled) for existing rows — new
+  /// code writes `orderRef`.
   orderId      Int?
+  /// Order.id (cuid) this ticket belongs to, when the customer picked an order.
+  orderRef     String?
+  /// Vendor the complaint is about, when resolvable. NULL means platform-level.
+  vendorId     String?
   assignedTo   String?
   resolvedAt   DateTime?
   createdAt    DateTime        @default(now())
@@ -3761,6 +3771,7 @@ model SupportTicket {
   @@index([userId, status])
   @@index([status, priority])
   @@index([assignedTo])
+  @@index([vendorId])
   @@map("support_tickets")
 }
 

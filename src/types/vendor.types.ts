@@ -138,7 +138,9 @@ export interface VendorPerformanceMetrics {
   totalOrders: number;
   fulfillmentRatePct: number;
   avgRating: number;
-  monthlyGrowth: number;
+  /// Delivered-revenue growth vs the previous calendar month. Null when the
+  /// previous month has no delivered revenue (growth is undefined, not 0%).
+  monthlyGrowth: number | null;
   completedOrders: number;
   cancelledOrders: number;
   returnedOrders: number;
@@ -440,7 +442,9 @@ export interface VendorPerformance {
   totalOrders: number;
   fulfillmentRatePct: number;
   avgRating: number;
-  lastCalculatedAt: Date;
+  /// Null until a recalculation has run — the UI must show "No data" rather
+  /// than the create-time defaults (0 sales / 100% fulfilment).
+  lastCalculatedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }

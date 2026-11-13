@@ -85,6 +85,10 @@ function install(w: World, opts: { failAccountingOnce?: boolean } = {}) {
       rows.forEach((v) => Object.assign(v, data));
       return { count: rows.length };
     });
+    set(db.vendorOrder, "findMany", async ({ where }: Row) =>
+      w.vendorOrders.filter((v) => matches(v, where)).map((v) => ({ id: v.id })),
+    );
+    set(db.vendorOrderStatusEvent, "createMany", async ({ data }: Row) => ({ count: data.length }));
     set(db.payment, "findUnique", async ({ where }: Row) => (w.payments[where.id] ? { ...w.payments[where.id] } : null));
     set(db.payment, "findUniqueOrThrow", async ({ where }: Row) => ({ ...w.payments[where.id] }));
     set(db.payment, "findMany", async ({ where }: Row) => Object.values(w.payments).filter((p) => p.orderId === where?.orderId).map((p) => ({ ...p })));

@@ -90,15 +90,23 @@ test("vendor performance average is built from the publication filter", async ()
   // singleton — stub the exact object the class uses.
   const db: any = vendorServiceDb;
 
-  const originalOrderAgg = db.order.aggregate;
-  const originalOrderCount = db.order.count;
+  const originalOrderAgg = db.vendorOrder.aggregate;
+  const originalOrderCount = db.vendorOrder.count;
   const originalReviewAgg = db.review.aggregate;
   const originalUpsert = db.vendorPerformance.upsert;
   let reviewWhere: any = null;
+  let orderCountWhere: any = null;
+  let deliveredWhere: any = null;
   let upsert: any = null;
 
-  db.order.aggregate = async () => ({ _sum: { totalAmount: 1000 }, _count: 5 });
-  db.order.count = async () => 4;
+  db.vendorOrder.count = async (args: any) => {
+    orderCountWhere = args.where;
+    return 5;
+  };
+  db.vendorOrder.aggregate = async (args: any) => {
+    deliveredWhere = args.where;
+    return { _sum: { subtotal: { toNumber: () => 1000 } }, _count: { _all: 4 } };
+  };
   db.review.aggregate = async (args: any) => {
     reviewWhere = args.where;
     return { _avg: { rating: 4.5 } };
@@ -110,6 +118,10 @@ test("vendor performance average is built from the publication filter", async ()
 
   try {
     await service.updateVendorPerformance("v1");
+
+    // Orders are counted through VendorOrder — Order has no vendorId.
+    assert.deepEqual(orderCountWhere, { vendorId: "v1" });
+    assert.deepEqual(deliveredWhere, { vendorId: "v1", status: "DELIVERED" });
 
     // Readiness ON: the vendor average counts only published reviews.
     assert.deepEqual(reviewWhere, { product: { vendorId: "v1" }, status: "PUBLISHED" });
@@ -125,9 +137,10 @@ test("vendor performance average is built from the publication filter", async ()
     assert.equal(upsert.update.avgRating, 4.5);
     assert.equal(upsert.update.totalOrders, 5);
     assert.equal(upsert.update.totalSales, 1000);
+    assert.equal(upsert.update.fulfillmentRatePct, 80);
   } finally {
-    db.order.aggregate = originalOrderAgg;
-    db.order.count = originalOrderCount;
+    db.vendorOrder.aggregate = originalOrderAgg;
+    db.vendorOrder.count = originalOrderCount;
     db.review.aggregate = originalReviewAgg;
     db.vendorPerformance.upsert = originalUpsert;
   }

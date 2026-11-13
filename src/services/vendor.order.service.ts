@@ -580,7 +580,7 @@ export const VendorOrderService = {
   ) {
     const vendorOrder = await prisma.vendorOrder.findUnique({
       where: { id: vendorOrderId },
-      select: { vendorId: true, status: true, orderId: true },
+      select: { vendorId: true, status: true, orderId: true, acceptedAt: true },
     });
     if (!vendorOrder) throw new Error("Vendor order not found");
     if (vendorOrder.vendorId !== vendorId) throw new Error("Unauthorized");
@@ -602,9 +602,24 @@ export const VendorOrderService = {
     const updated = await prisma.$transaction(async (tx) => {
       const moved = await tx.vendorOrder.updateMany({
         where: { id: vendorOrderId, vendorId, status: vendorOrder.status },
-        data: { status: newStatus },
+        data: {
+          status: newStatus,
+          // First CONFIRMED -> PROCESSING stamps acceptance; never overwritten.
+          ...(newStatus === "PROCESSING" && !vendorOrder.acceptedAt
+            ? { acceptedAt: new Date() }
+            : {}),
+        },
       });
       if (moved.count !== 1) throw new VendorOrderStatusConflictError();
+      await tx.vendorOrderStatusEvent.create({
+        data: {
+          vendorOrderId,
+          fromStatus: vendorOrder.status,
+          toStatus: newStatus,
+          actorType: "VENDOR",
+          actorId: vendorId,
+        },
+      });
       await recalculateMasterOrderStatus(tx, vendorOrder.orderId);
       return tx.vendorOrder.findUniqueOrThrow({
         where: { id: vendorOrderId },
@@ -1252,6 +1267,18 @@ export const VendorOrderService = {
           "Vendor order status changed concurrently (e.g. cancelled) — aborting dispatch",
         );
       }
+      // Resume calls leave the order in SHIPPED — only a real transition is logged.
+      if (vendorOrder.status !== "SHIPPED") {
+        await tx.vendorOrderStatusEvent.create({
+          data: {
+            vendorOrderId,
+            fromStatus: vendorOrder.status,
+            toStatus: "SHIPPED",
+            actorType: "VENDOR",
+            actorId: vendorId,
+          },
+        });
+      }
 
       await recalculateMasterOrderStatus(tx, vendorOrder.orderId);
 
@@ -1336,6 +1363,15 @@ export const VendorOrderService = {
         data: { status: "CONFIRMED" },
       });
       if (moved.count !== 1) throw new VendorOrderStatusConflictError();
+      await tx.vendorOrderStatusEvent.create({
+        data: {
+          vendorOrderId,
+          fromStatus: "PENDING",
+          toStatus: "CONFIRMED",
+          actorType: "VENDOR",
+          actorId: vendorId,
+        },
+      });
       await recalculateMasterOrderStatus(tx, vendorOrder.orderId);
 
       await tx.auditLog.create({

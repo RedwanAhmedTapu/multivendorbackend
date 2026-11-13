@@ -360,6 +360,9 @@ model Vendor {
   verifiedAt               DateTime?
   rejectedAt               DateTime?
   rejectionReason          String?
+  /// Business days the vendor is expected to take before dispatch. Used to set
+  /// VendorOrder.promisedDispatchAt when an order is created.
+  handlingDays             Int                        @default(2)
   brands                   Brand[]
   catalogRequests          CatalogRequest[]
   sliders                  Slider[]                   @relation("VendorSliders")
@@ -582,11 +585,16 @@ model VendorDocument {
   /// Admin-supplied reason when a document is REJECTED (Phase 0 fix: the
   /// service already wrote this field before the column existed).
   rejectionReason    String?
+  /// Validity window of the uploaded document (null = legacy/unset). Some
+  /// document types are configured as requiring expiresAt at upload time.
+  issuedAt           DateTime?
+  expiresAt          DateTime?
   createdAt          DateTime                   @default(now())
   updatedAt          DateTime                   @updatedAt
   vendor             Vendor                     @relation(fields: [vendorId], references: [id], onDelete: Cascade)
 
   @@index([vendorId])
+  @@index([expiresAt])
   @@map("vendor_documents")
 }
 
@@ -3062,6 +3070,13 @@ model VendorOrder {
   shippedAt           DateTime?
   deliveredAt         DateTime?
   cancelledAt         DateTime?
+  /// Set once, the first time the vendor order moves CONFIRMED -> PROCESSING.
+  acceptedAt          DateTime?
+  /// Order.createdAt + Vendor.handlingDays, stamped at order creation.
+  promisedDispatchAt  DateTime?
+  /// Who cancelled: VENDOR | ADMIN | CUSTOMER | SYSTEM.
+  cancelledByType     String?
+  cancelReason        String?
   courierOrderId      String?
   courierOrders       CourierOrder[]
   deliveryCollections DeliveryCollection[]
@@ -3070,12 +3085,31 @@ model VendorOrder {
   vendor              Vendor               @relation(fields: [vendorId], references: [id])
   promotionRedemptions PromotionRedemption[]
   itemDiscounts        OrderItemDiscount[]
+  statusEvents        VendorOrderStatusEvent[]
 
   @@index([orderId])
   @@index([vendorId])
+  @@index([vendorId, status])
+  @@index([vendorId, deliveredAt])
     returns              VendorReturn[]
 
   @@map("vendor_orders")
+}
+
+model VendorOrderStatusEvent {
+  id            String       @id @default(cuid())
+  vendorOrderId String
+  /// Null only when the event records the initial status (no predecessor).
+  fromStatus    OrderStatus?
+  toStatus      OrderStatus
+  /// VENDOR | ADMIN | SYSTEM | CUSTOMER | COURIER.
+  actorType     String
+  actorId       String?
+  createdAt     DateTime     @default(now())
+  vendorOrder   VendorOrder  @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+
+  @@index([vendorOrderId, createdAt])
+  @@map("vendor_order_status_events")
 }
 
 model OrderItem {

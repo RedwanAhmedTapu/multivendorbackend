@@ -85,7 +85,22 @@ export async function settleVerifiedPayment(db: any, a: SettleArgs): Promise<{ o
 
     if (stockHeld) {
       // Sub-orders are confirmed with the master (guarded on PENDING — a cancelled one is never revived).
+      const subOrders = await tx.vendorOrder.findMany({
+        where: { orderId: a.orderId, status: "PENDING" },
+        select: { id: true },
+      });
       await tx.vendorOrder.updateMany({ where: { orderId: a.orderId, status: "PENDING" }, data: { status: "CONFIRMED" } });
+      if (subOrders.length) {
+        await tx.vendorOrderStatusEvent.createMany({
+          data: subOrders.map((vo: { id: string }) => ({
+            vendorOrderId: vo.id,
+            fromStatus: "PENDING" as const,
+            toStatus: "CONFIRMED" as const,
+            actorType: "SYSTEM",
+            actorId: null,
+          })),
+        });
+      }
     } else {
       // H1 (Option B): paid, NOT confirmed — its stock reservation is gone.
       await tx.auditLog.create({

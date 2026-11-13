@@ -67,6 +67,7 @@ import UserAddressRoutes  from './routes/user-address.routes.ts';
 import footerSettingsRoutes from "./routes/footerSettings.routes.ts";
 import vendorOrderRoutes from "./routes/vendor.order.routes.ts";
 import adminOrderRoutes from "./routes/admin.order.routes.ts";
+import notificationRoutes from "./routes/notification.routes.ts";
 import fraudProviderAdminRoutes from "./modules/fraud-checker-module/admin/fraud-provider.admin.routes.ts";
 import supplierRoutes      from './routes/supplier.routes.ts';
 import purchaseOrderRoutes from './routes/purchase-order.routes.ts';
@@ -182,6 +183,8 @@ app.use("/api/customermanagement", customerRoutes);
 app.use("/api/user-orders", orderRoutes);
 app.use("/api/vendor-orders", vendorOrderRoutes);
 app.use("/api/admin-orders", adminOrderRoutes);
+// Session-scoped notification inbox (read state + readAt).
+app.use("/api/notifications", notificationRoutes);
 app.use("/api/admin-fraud-providers", fraudProviderAdminRoutes);
 app.use("/api/payout", payoutRoutes);
 app.use("/api/shippingapi",shippingApi);

@@ -70,6 +70,7 @@ function stubVendor(read: Row, opts: { raced?: boolean } = {}) {
         findUniqueOrThrow: async () => ({ id: "VO1", status: claims[0]?.data.status, courierOrders: [{ ...CLAIMED_ROW }] }),
       },
       order: { update: async () => ({}), findUnique: async () => INTACT_RESERVATION },
+      vendorOrderStatusEvent: { create: async () => ({}) },
       auditLog: { create: async ({ data }: any) => (log.push(`audit:${data.action}`), data) },
     }),
   );
@@ -83,7 +84,9 @@ test("vendor updateStatus: guarded on the status it read; recalculates; strips t
   try {
     const out: any = await VendorOrderService.updateStatus("VO1", "V1", "PROCESSING");
     assert.deepEqual(env.claims[0].where, { id: "VO1", vendorId: "V1", status: "CONFIRMED" });
-    assert.deepEqual(env.claims[0].data, { status: "PROCESSING" });
+    assert.equal(env.claims[0].data.status, "PROCESSING");
+    // Phase 1 capture: first acceptance stamps acceptedAt alongside the status.
+    assert.ok(env.claims[0].data.acceptedAt instanceof Date);
     assert.ok(env.log.includes("recalc"));
     assert.ok(env.log.includes("notification"));
     assert.equal(out.courierOrders[0].bookingState, "IN_FLIGHT");
@@ -176,7 +179,11 @@ function stubAdminConfirm(opts: { raced?: boolean } = {}) {
         updateMany: async (args: any) => (claims.push(args), { count: opts.raced ? 0 : 1 }),
         findUnique: async () => INTACT_RESERVATION,
       },
-      vendorOrder: { updateMany: async () => (log.push("vendorOrders"), { count: 1 }) },
+      vendorOrder: {
+        updateMany: async () => (log.push("vendorOrders"), { count: 1 }),
+        findMany: async () => [{ id: "VO1" }],
+      },
+      vendorOrderStatusEvent: { createMany: async () => ({ count: 1 }) },
       auditLog: { create: async ({ data }: any) => (log.push(`tx-audit:${data.action}`), data) },
       // The online order these tests confirm is paid (the payment-webhook case).
       payment: { findMany: async () => [{ meta: { type: "order_payment" } }] },

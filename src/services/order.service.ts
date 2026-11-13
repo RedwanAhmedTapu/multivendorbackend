@@ -1015,10 +1015,29 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
         cartItemsByVendor.set(vendorId, [...(cartItemsByVendor.get(vendorId) ?? []), item]);
       }
 
+      // Dispatch SLA snapshot at placement: promisedDispatchAt is
+      // orderCreatedAt + the vendor's handlingDays, frozen on the row so a
+      // later change to the vendor setting never rewrites history.
+      const handlingDaysByVendor = new Map(
+        (
+          await tx.vendor.findMany({
+            where: { id: { in: quote.vendors.map((v) => v.vendorId) } },
+            select: { id: true, handlingDays: true },
+          })
+        ).map((v) => [v.id, v.handlingDays]),
+      );
+      const orderCreatedAt = new Date();
+      const promisedDispatchAt = (vendorId: string) =>
+        new Date(
+          orderCreatedAt.getTime() +
+            (handlingDaysByVendor.get(vendorId) ?? 2) * 24 * 60 * 60 * 1000,
+        );
+
       const newOrder = await tx.order.create({
         data: {
           userId,
           orderNumber: `ORD-${Date.now()}`,
+          createdAt: orderCreatedAt,
           status: autoConfirmCod ? OrderStatus.CONFIRMED : OrderStatus.PENDING,
           paymentStatus: PaymentStatus.PENDING,
           paymentmethod: paymentMethod,
@@ -1054,6 +1073,17 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
               fulfillmentStatus: FulfillmentStatus.UNFULFILLED,
               subtotal: money(qv.subtotal),
               shippingCost: money(qv.shippingCost),
+              promisedDispatchAt: promisedDispatchAt(qv.vendorId),
+              statusEvents: {
+                create: {
+                  fromStatus: null,
+                  toStatus: autoConfirmCod
+                    ? OrderStatus.CONFIRMED
+                    : OrderStatus.PENDING,
+                  actorType: "CUSTOMER",
+                  actorId: userId,
+                },
+              },
               items: {
                 create: (cartItemsByVendor.get(qv.vendorId) ?? []).map((i) => {
                   // The confirmed quote's selling price (Phase 2, H-3).
@@ -1472,6 +1502,7 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
           status: true,
           vendorOrders: {
             select: {
+              id: true,
               status: true,
               courierOrders: { select: { id: true, status: true, courierStatus: true, courierTrackingId: true } },
             },
@@ -1525,8 +1556,28 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
 
       await tx.vendorOrder.updateMany({
         where: { orderId },
-        data: { status: OrderStatus.CANCELLED, cancelledAt: new Date() },
+        data: {
+          status: OrderStatus.CANCELLED,
+          cancelledAt: new Date(),
+          cancelledByType: "CUSTOMER",
+          cancelReason: reason,
+        },
       });
+
+      const subOrdersToCancel = current.vendorOrders.filter(
+        (vo) => vo.status !== OrderStatus.CANCELLED,
+      );
+      if (subOrdersToCancel.length) {
+        await tx.vendorOrderStatusEvent.createMany({
+          data: subOrdersToCancel.map((vo) => ({
+            vendorOrderId: vo.id,
+            fromStatus: vo.status,
+            toStatus: OrderStatus.CANCELLED,
+            actorType: "CUSTOMER",
+            actorId: userId,
+          })),
+        });
+      }
 
       for (const vo of order.vendorOrders) {
         for (const item of vo.items) {

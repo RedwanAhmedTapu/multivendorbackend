@@ -646,6 +646,9 @@ setDefaultBankAccount = async (req: Request, res: Response) => {
     const files = req.files as { [fieldname: string]: Express.Multer.File[] };
     const uploadResults: any[] = [];
     const errors: any[] = [];
+    // Optional validity window for this batch (multipart text fields).
+    const issuedAt = (req.body?.issuedAt as string | undefined) || null;
+    const expiresAt = (req.body?.expiresAt as string | undefined) || null;
 
     // Document type mapping
     const documentTypeMap: Record<string, string> = {
@@ -693,7 +696,9 @@ setDefaultBankAccount = async (req: Request, res: Response) => {
           type: documentType,
           title: file.originalname,
           filePath: key,  
-          verificationStatus: 'PENDING'
+          verificationStatus: 'PENDING',
+          issuedAt,
+          expiresAt,
         });
 
         uploadResults.push({
@@ -761,9 +766,14 @@ setDefaultBankAccount = async (req: Request, res: Response) => {
  updateDocumentStatus=async(req: Request, res: Response)=> {
   try {
     const documentId = req.params.documentId;
-    const { status, rejectionReason } = req.body;
+    const { status, rejectionReason, issuedAt, expiresAt } = req.body;
 
-    const document = await this.vendorService.updateDocumentStatus(documentId, status, rejectionReason);
+    const document = await this.vendorService.updateDocumentStatus(
+      documentId,
+      status,
+      rejectionReason,
+      { issuedAt, expiresAt },
+    );
     
     res.json({
       success: true,
@@ -772,7 +782,7 @@ setDefaultBankAccount = async (req: Request, res: Response) => {
     });
   } catch (error) {
     console.error('Error updating document status:', error);
-    res.status(500).json({
+    res.status((error as any)?.statusCode ?? 500).json({
       success: false,
       message: 'Failed to update document status',
       error: error.message

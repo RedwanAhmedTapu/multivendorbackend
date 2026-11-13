@@ -101,6 +101,11 @@ function install(w: World, opts: { failAccounting?: boolean } = {}) {
       rows.forEach((v) => Object.assign(v, data));
       return { count: rows.length };
     });
+    s.set(db.vendorOrder, "findMany", async ({ where }: Row) =>
+      w.vendorOrders.filter((v) => matches(v, where)).map((v) => ({ id: v.id })),
+    );
+    s.set(db.vendorOrderStatusEvent, "createMany", async ({ data }: Row) => ({ count: data.length }));
+    s.set(db.vendorOrderStatusEvent, "create", async ({ data }: Row) => data);
     s.set(db.payment, "findUnique", async ({ where }: Row) => (where.id === w.payment.id ? { ...w.payment } : null));
     s.set(db.payment, "findUniqueOrThrow", async () => ({ ...w.payment }));
     s.set(db.payment, "update", async ({ data }: Row) => (Object.assign(w.payment, data), { ...w.payment }));

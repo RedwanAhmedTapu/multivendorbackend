@@ -148,6 +148,12 @@ function installWorld(w: World, opts: { p2034Once?: boolean } = {}) {
           return { count: w.order.vendorOrders.length };
         },
       },
+      vendorOrderStatusEvent: {
+        createMany: async ({ data }: any) => {
+          w.writes.push("vendorOrderStatusEvent.createMany");
+          return { count: data.length };
+        },
+      },
       courierOrder: {
         updateMany: async ({ where, data }: any) => {
           w.writes.push("courierOrder.updateMany");
@@ -279,6 +285,7 @@ function stubVendorOrder(status: string, opts: { raced?: boolean } = {}) {
         findMany: async () => [{ status: claims[0]?.data.status ?? status }],
       },
       order: { update: async () => (log.push("order.recalc"), {}) },
+      vendorOrderStatusEvent: { create: async ({ data }: any) => (log.push("statusEvent"), data) },
       auditLog: { create: async ({ data }: any) => (log.push(`audit:${data.action}`), data) },
     });
   });
@@ -292,7 +299,14 @@ for (const [from, to] of [["CONFIRMED", "PROCESSING"], ["PROCESSING", "PACKAGING
       const out = await AdminOrderService.updateVendorOrderStatus("O1", "VO1", "A1", to as any);
       assert.deepEqual(out, { success: true, oldStatus: from, newStatus: to });
       assert.deepEqual(env.claims[0].where, { id: "VO1", orderId: "O1", status: from });
-      assert.deepEqual(env.claims[0].data, { status: to });
+      // Phase 1 capture: the first PROCESSING move also stamps acceptedAt.
+      assert.deepEqual(env.claims[0].data.status, to);
+      if (to === "PROCESSING") {
+        assert.ok(env.claims[0].data.acceptedAt instanceof Date);
+      } else {
+        assert.deepEqual(env.claims[0].data, { status: to });
+      }
+      assert.ok(env.log.includes("statusEvent"));
       assert.ok(env.log.includes("audit:VENDOR_ORDER_STATUS_UPDATE_ADMIN_OVERRIDE"));
       assert.ok(env.log.includes("notification"));
     } finally {

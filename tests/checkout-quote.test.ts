@@ -169,6 +169,11 @@ function install(w: World, opts: { addressUserId?: string } = {}) {
     const snap = clone({ stock: w.stock, cartItems: w.cartItems, orders: w.orders, allocations: w.allocations, payments: w.payments, writes: w.writes });
     const tx = {
       ...d,
+      // placeOrder snapshots each vendor's handlingDays for promisedDispatchAt.
+      vendor: {
+        findMany: async ({ where }: any) =>
+          (where.id.in as string[]).map((id) => ({ id, handlingDays: 2 })),
+      },
       cart_items: {
         findMany: async () =>
           w.cartItems

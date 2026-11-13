@@ -366,6 +366,9 @@ export interface VendorDocumentRequest {
   fileSize?: number;
   mimeType?: string;
   verificationStatus?: DocumentVerificationStatus;
+  /** ISO date strings (validity window); optional for all types. */
+  issuedAt?: string | null;
+  expiresAt?: string | null;
 }
 
 export interface VendorDocument {
@@ -377,10 +380,9 @@ export interface VendorDocument {
   fileSize?: number;
   mimeType?: string;
   verificationStatus: DocumentVerificationStatus;
-  // NOTE: `rejectionReason` is not currently a column on VendorDocument
-  // in the Prisma schema. Add it via migration, or remove this field
-  // and the corresponding write in vendor.service.ts#updateDocumentStatus.
-  rejectionReason?: string;
+  rejectionReason?: string | null;
+  issuedAt?: Date | null;
+  expiresAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }

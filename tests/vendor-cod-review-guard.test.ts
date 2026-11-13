@@ -59,6 +59,7 @@ function stubCod(riskScore: unknown, over: Row = {}) {
         updateMany: async (a: Row) => (writes.push(`vendorOrder:${a.data.status}`), { count: 1 }),
         findMany: async () => [{ status: "CONFIRMED" }],
       },
+      vendorOrderStatusEvent: { create: async () => ({}) },
       auditLog: { create: async ({ data }: Row) => (writes.push(`audit:${data.action}`), data) },
     }),
   );

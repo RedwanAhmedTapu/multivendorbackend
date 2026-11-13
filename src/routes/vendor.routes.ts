@@ -242,6 +242,13 @@ router.post(
   vendorController.uploadDocuments
 );
 router.get("/:id/documents", ...ownVendor(), vendorController.getDocuments);
+// Admin verification decision for one uploaded document (status, rejection
+// reason, and the validity window for time-boxed document types).
+router.patch(
+  "/documents/:documentId/status",
+  ...adminOnly,
+  vendorController.updateDocumentStatus
+);
 router.delete(
   '/documents/:documentId', authorizeRoles("ADMIN", "VENDOR"),
   vendorController.deleteDocument

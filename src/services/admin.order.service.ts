@@ -696,10 +696,27 @@ export const AdminOrderService = {
         claimed = false;
         return;
       }
+      // Captured BEFORE the update so only the sub-orders that actually moved
+      // from PENDING are logged (an already-confirmed sibling is not a change).
+      const pendingSubOrders = await tx.vendorOrder.findMany({
+        where: { orderId, status: "PENDING" },
+        select: { id: true },
+      });
       await tx.vendorOrder.updateMany({
         where: { orderId, status: "PENDING" },
         data: { status: "CONFIRMED" },
       });
+      if (pendingSubOrders.length) {
+        await tx.vendorOrderStatusEvent.createMany({
+          data: pendingSubOrders.map((vo) => ({
+            vendorOrderId: vo.id,
+            fromStatus: "PENDING" as const,
+            toStatus: "CONFIRMED" as const,
+            actorType,
+            actorId,
+          })),
+        });
+      }
       await tx.auditLog.create({
         data: {
           action:
@@ -846,7 +863,13 @@ export const AdminOrderService = {
         select: {
           status: true,
           payments: { select: { status: true } },
-          vendorOrders: { select: { courierOrders: { select: { status: true } } } },
+          vendorOrders: {
+            select: {
+              id: true,
+              status: true,
+              courierOrders: { select: { status: true } },
+            },
+          },
         },
       });
       if (!current || current.status !== "PENDING") {
@@ -869,10 +892,29 @@ export const AdminOrderService = {
         where: { id: orderId },
         data: { status: "CANCELLED", cancelledAt: new Date() },
       });
+      const subOrdersToCancel = current.vendorOrders.filter(
+        (vo) => vo.status !== "CANCELLED",
+      );
       await tx.vendorOrder.updateMany({
         where: { orderId },
-        data: { status: "CANCELLED", cancelledAt: new Date() },
+        data: {
+          status: "CANCELLED",
+          cancelledAt: new Date(),
+          cancelledByType: "ADMIN",
+          cancelReason: reason,
+        },
       });
+      if (subOrdersToCancel.length) {
+        await tx.vendorOrderStatusEvent.createMany({
+          data: subOrdersToCancel.map((vo) => ({
+            vendorOrderId: vo.id,
+            fromStatus: vo.status,
+            toStatus: "CANCELLED" as const,
+            actorType: "ADMIN",
+            actorId: adminId,
+          })),
+        });
+      }
       await tx.auditLog.create({
         data: {
           action: "ORDER_REJECTED_FRAUD",
@@ -999,10 +1041,29 @@ export const AdminOrderService = {
         where: { id: orderId },
         data: { status: "CANCELLED", cancelledAt: new Date() },
       });
+      const subOrdersToCancel = current.vendorOrders.filter(
+        (vo) => vo.status !== "CANCELLED",
+      );
       await tx.vendorOrder.updateMany({
         where: { orderId },
-        data: { status: "CANCELLED", cancelledAt: new Date() },
+        data: {
+          status: "CANCELLED",
+          cancelledAt: new Date(),
+          cancelledByType: "ADMIN",
+          cancelReason: reason,
+        },
       });
+      if (subOrdersToCancel.length) {
+        await tx.vendorOrderStatusEvent.createMany({
+          data: subOrdersToCancel.map((vo) => ({
+            vendorOrderId: vo.id,
+            fromStatus: vo.status,
+            toStatus: "CANCELLED" as const,
+            actorType: "ADMIN",
+            actorId: adminId,
+          })),
+        });
+      }
 
       // Phase 0 (S3): courier rows come from THIS transaction's read and are
       // cancelled through `tx`, so they commit, roll back and retry together
@@ -1128,7 +1189,7 @@ export const AdminOrderService = {
   ) {
     const vendorOrder = await prisma.vendorOrder.findUnique({
       where: { id: vendorOrderId, orderId },
-      select: { id: true, status: true, vendorId: true, courierOrderId: true },
+      select: { id: true, status: true, vendorId: true, courierOrderId: true, acceptedAt: true },
     });
     if (!vendorOrder) throw new Error("Vendor order not found");
     const oldStatus = vendorOrder.status;
@@ -1150,11 +1211,26 @@ export const AdminOrderService = {
       // cancellation) is never overwritten.
       const moved = await tx.vendorOrder.updateMany({
         where: { id: vendorOrderId, orderId, status: oldStatus },
-        data: { status: newStatus },
+        data: {
+          status: newStatus,
+          // First CONFIRMED -> PROCESSING stamps acceptance; never overwritten.
+          ...(newStatus === "PROCESSING" && !vendorOrder.acceptedAt
+            ? { acceptedAt: new Date() }
+            : {}),
+        },
       });
       if (moved.count !== 1) {
         throw new OrderStatusTransitionError(409, "This vendor order changed in the meantime — refresh and try again.");
       }
+      await tx.vendorOrderStatusEvent.create({
+        data: {
+          vendorOrderId,
+          fromStatus: oldStatus,
+          toStatus: newStatus,
+          actorType: "ADMIN",
+          actorId: adminId,
+        },
+      });
       await recalculateMasterOrderStatus(tx, orderId);
       await tx.auditLog.create({
         data: {
@@ -1429,6 +1505,20 @@ export const AdminOrderService = {
           where: { id: vo.id },
           data: vendorOrderUpdate,
         });
+        if (
+          vendorOrderUpdate.status &&
+          vendorOrderUpdate.status !== vo.status
+        ) {
+          await tx.vendorOrderStatusEvent.create({
+            data: {
+              vendorOrderId: vo.id,
+              fromStatus: vo.status,
+              toStatus: vendorOrderUpdate.status,
+              actorType: "COURIER",
+              actorId: courierOrder.id,
+            },
+          });
+        }
       }
 
       await recalculateMasterOrderStatus(tx, vo.orderId);

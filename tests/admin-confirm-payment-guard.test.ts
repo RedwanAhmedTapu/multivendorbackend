@@ -45,7 +45,11 @@ function world(opts: { paymentmethod?: string; payments?: Row[]; reservation?: R
         findUnique: async () => (steps.push("reservation"), opts.reservation ?? INTACT),
         updateMany: async () => (steps.push("claim"), { count: 1 }),
       },
-      vendorOrder: { updateMany: async () => (steps.push("vendorOrders"), { count: 1 }) },
+      vendorOrder: {
+        updateMany: async () => (steps.push("vendorOrders"), { count: 1 }),
+        findMany: async () => [{ id: "VO1" }],
+      },
+      vendorOrderStatusEvent: { createMany: async () => ({ count: 1 }) },
       auditLog: { create: async ({ data }: Row) => (audits.push(data.action), data) },
     }),
   );

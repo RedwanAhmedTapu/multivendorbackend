@@ -40,6 +40,7 @@ import type {
 } from "@/types/vendor.types.ts";
 import { deleteFromR2 } from "../lib/cloudflare-r2.ts";
 import { PLATFORM_ACCOUNTS, VENDOR_ACCOUNT_TEMPLATE } from "../constants/chartOfAccountTemplates.ts";
+import { documentRequiresExpiry, parseOptionalDate } from "../constants/vendor-documents.ts";
 import { invalidateVendorProductCaches } from "../config/cache.ts";
 import { publishedReviewFilter } from "../modules/product-module/services/product/review-moderation.scope.ts";
 import { posSubscriptionService } from "./pos-subscription.service.ts";
@@ -696,6 +697,11 @@ export class VendorService {
         },
       });
 
+      // Validity window (null = not supplied; a re-upload keeps the old dates
+      // unless the caller sends new ones).
+      const issuedAt = parseOptionalDate(data.issuedAt);
+      const expiresAt = parseOptionalDate(data.expiresAt);
+
       if (existingDocument) {
         // Delete old file from R2
         try {
@@ -715,6 +721,8 @@ export class VendorService {
             filePath: data.filePath,
             verificationStatus: data.verificationStatus || "PENDING",
             updatedAt: new Date(),
+            ...(issuedAt !== undefined ? { issuedAt } : {}),
+            ...(expiresAt !== undefined ? { expiresAt } : {}),
           },
         });
 
@@ -729,6 +737,8 @@ export class VendorService {
           title: data.title,
           filePath: data.filePath,
           verificationStatus: data.verificationStatus || "PENDING",
+          ...(issuedAt !== undefined ? { issuedAt } : {}),
+          ...(expiresAt !== undefined ? { expiresAt } : {}),
         },
       });
 
@@ -865,13 +875,43 @@ export class VendorService {
   async updateDocumentStatus(
     documentId: string,
     status: DocumentVerificationStatus,
-    rejectionReason?: string
+    rejectionReason?: string,
+    validity?: { issuedAt?: string | null; expiresAt?: string | null },
   ) {
+    const document = await prisma.vendorDocument.findUnique({
+      where: { id: documentId },
+      select: { type: true, expiresAt: true },
+    });
+    if (!document) {
+      throw Object.assign(new Error("Document not found"), { statusCode: 404 });
+    }
+
+    const issuedAt = parseOptionalDate(validity?.issuedAt);
+    const expiresAt = parseOptionalDate(validity?.expiresAt);
+    const effectiveExpiry =
+      expiresAt !== undefined ? expiresAt : document.expiresAt;
+
+    // Time-boxed document types cannot be approved without a validity date.
+    if (
+      status === "APPROVED" &&
+      documentRequiresExpiry(document.type) &&
+      !effectiveExpiry
+    ) {
+      throw Object.assign(
+        new Error(
+          `${document.type} requires an expiry date before it can be approved`,
+        ),
+        { statusCode: 422 },
+      );
+    }
+
     return await prisma.vendorDocument.update({
       where: { id: documentId },
       data: {
         verificationStatus: status,
         rejectionReason: rejectionReason,
+        ...(issuedAt !== undefined ? { issuedAt } : {}),
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
       },
     });
   }

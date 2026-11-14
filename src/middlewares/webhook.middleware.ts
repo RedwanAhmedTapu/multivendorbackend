@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { prisma } from "../config/prisma.ts";
+import { decryptSecret } from "../lib/courier/credential-cipher.ts";
 
 // 1C-11 (B4): the Pathao webhook integration secret comes from the
 // environment — never hardcoded. If it is not configured, the integration
@@ -61,7 +62,10 @@ export async function verifyPathaoSignature(req: Request, res: Response, next: N
       where: { courier_providers: { slug: "pathao" }, isActive: true },
       select: { apiKey: true }, // reusing apiKey as the webhook-secret slot; see NOTE below
     });
-    if (!credential?.apiKey || credential.apiKey !== signature) {
+    // apiKey is encrypted at rest — decrypt before comparing. Legacy
+    // plaintext rows pass through decryptSecret unchanged.
+    const webhookSecret = credential?.apiKey ? decryptSecret(credential.apiKey) : null;
+    if (!webhookSecret || webhookSecret !== signature) {
       return res.status(401).json({ success: false, message: "Invalid webhook signature" });
     }
   }
@@ -97,7 +101,9 @@ export async function verifyRedxToken(req: Request, res: Response, next: NextFun
       where: { courier_providers: { slug: "redx" }, isActive: true },
       select: { apiKey: true }, // reusing apiKey as the callback-token slot; see NOTE below
     });
-    tokenMatch = !!credential?.apiKey && credential.apiKey === token;
+    // Same as Pathao above: decrypt the at-rest value before comparing.
+    const callbackToken = credential?.apiKey ? decryptSecret(credential.apiKey) : null;
+    tokenMatch = !!callbackToken && callbackToken === token;
   }
   if (!tokenMatch) {
     return res.status(401).json({ success: false, message: "Invalid callback token" });

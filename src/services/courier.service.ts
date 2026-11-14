@@ -8,6 +8,14 @@ import { randomUUID } from 'crypto';
 import warehouseCourierPickupService, { isWarehousePickupProvider } from './warehouse-courier-pickup.service.ts';
 import { prismaDirect } from '../config/prisma.ts';
 import { describeCourierError, redactSecrets } from '../lib/courier/redact.ts';
+import { CREDENTIAL_SECRET_FIELDS } from '../lib/courier/credentials.ts';
+import {
+  decryptSecretFields,
+  encryptSecret,
+  encryptSecretFields,
+  isEncryptedSecret,
+  isMaskedSecret,
+} from '../lib/courier/credential-cipher.ts';
 
 const prisma = new PrismaClient();
 
@@ -724,11 +732,15 @@ export class CourierService {
         vendorId: data.vendorId || null,
         environment: data.environment,
         clientId: data.clientId,
-        clientSecret: data.clientSecret,
-        username: data.username,
-        password: data.password,
-        apiKey: data.apiKey,
-        bearerToken: data.bearerToken,
+        // Secrets are encrypted at rest (AES-256-GCM, ENCRYPTION_KEY); the
+        // columns only ever hold "v1:iv:authTag:data" ciphertext.
+        ...encryptSecretFields({
+          clientSecret: data.clientSecret,
+          username: data.username,
+          password: data.password,
+          apiKey: data.apiKey,
+          bearerToken: data.bearerToken,
+        }),
         storeId: data.storeId,
         merchantId: data.merchantId,
         isActive: true,
@@ -761,10 +773,53 @@ export class CourierService {
       isActive: boolean;
     }>
   ) {
+    // Secrets arrive as plaintext (a typed value or an OAuth token response).
+    // A masked echo from the UI ("••••••••abcd") means "keep the old value" —
+    // the client never holds the plaintext, so treat it exactly like blank.
+    // Blank/absent secret fields are left untouched (stripBlankSecrets
+    // semantics: editing an unrelated field must not erase a working secret).
+    const update: Record<string, any> = { ...data };
+    for (const field of CREDENTIAL_SECRET_FIELDS) {
+      const value = update[field];
+      if (typeof value !== 'string') {
+        delete update[field];
+        continue;
+      }
+      if (value.trim() === '' || isMaskedSecret(value)) {
+        delete update[field];
+        continue;
+      }
+      if (!isEncryptedSecret(value)) {
+        update[field] = encryptSecret(value);
+      }
+    }
+
+    // Opportunistic migration: any secret column still holding legacy
+    // plaintext (no v1 prefix) gets re-encrypted under the current key
+    // whenever this row is written for any reason. No data migration needed;
+    // untouched columns stay readable via the legacy plaintext fallback.
+    const existing = await prisma.courierCredential.findUnique({
+      where: { id: credentialId },
+      select: Object.fromEntries(CREDENTIAL_SECRET_FIELDS.map((f) => [f, true])),
+    });
+    if (existing) {
+      for (const field of CREDENTIAL_SECRET_FIELDS) {
+        const stored = (existing as Record<string, any>)[field];
+        if (
+          typeof stored === 'string' &&
+          stored.length > 0 &&
+          !isEncryptedSecret(stored) &&
+          update[field] === undefined
+        ) {
+          update[field] = encryptSecret(stored);
+        }
+      }
+    }
+
     return await prisma.courierCredential.update({
       where: { id: credentialId },
       data: {
-        ...data,
+        ...update,
         updatedAt: new Date(),
       },
       include: {
@@ -836,7 +891,7 @@ export class CourierService {
     courierProviderId: string,
     environment: Environment = 'PRODUCTION'
   ) {
-    return await prisma.courierCredential.findFirst({
+    const row = await prisma.courierCredential.findFirst({
       where: {
         courierProviderId,
         vendorId: null,
@@ -852,6 +907,11 @@ export class CourierService {
       // token refresh) on the same row even if legacy duplicates pre-date it.
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
+    // This row feeds the provider API calls (Pathao OAuth, RedX bearer,
+    // Steadfast headers), so secrets come back DECRYPTED here and only here.
+    // Admin responses never see this object raw — they pass through
+    // sanitizeCredential, which strips every secret column.
+    return decryptSecretFields(row);
   }
 
   // ==================== SERVICEABLE AREAS MANAGEMENT ====================
@@ -2166,7 +2226,7 @@ export class CourierService {
 
     console.log('RedX API Request (all areas):', {
       url,
-      token: credentials.bearerToken?.substring(0, 20) + '...',
+      hasToken: !!credentials.bearerToken,
     });
 
     try {
@@ -2212,7 +2272,7 @@ export class CourierService {
         headers: error.response?.headers,
         requestUrl: url,
         requestHeaders: {
-          'API-ACCESS-TOKEN': credentials.bearerToken?.substring(0, 20) + '...',
+          'API-ACCESS-TOKEN': credentials.bearerToken ? '[present]' : '[missing]',
         },
       });
 

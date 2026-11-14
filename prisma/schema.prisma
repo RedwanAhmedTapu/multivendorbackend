@@ -363,6 +363,9 @@ model Vendor {
   /// Business days the vendor is expected to take before dispatch. Used to set
   /// VendorOrder.promisedDispatchAt when an order is created.
   handlingDays             Int                        @default(2)
+  /// Whether the vendor is VAT-registered. VAT_CERTIFICATE is a required
+  /// document only for these vendors (see constants/vendor-documents.ts).
+  vatRegistered            Boolean                    @default(false)
   brands                   Brand[]
   catalogRequests          CatalogRequest[]
   sliders                  Slider[]                   @relation("VendorSliders")

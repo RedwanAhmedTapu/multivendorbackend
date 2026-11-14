@@ -646,9 +646,8 @@ setDefaultBankAccount = async (req: Request, res: Response) => {
     const files = req.files as { [fieldname: string]: Express.Multer.File[] };
     const uploadResults: any[] = [];
     const errors: any[] = [];
-    // Optional validity window for this batch (multipart text fields).
-    const issuedAt = (req.body?.issuedAt as string | undefined) || null;
-    const expiresAt = (req.body?.expiresAt as string | undefined) || null;
+    // Phase 1.5: any batch-level issuedAt/expiresAt sent by older clients is
+    // ignored — the validity window is entered by the admin at verification.
 
     // Document type mapping
     const documentTypeMap: Record<string, string> = {
@@ -697,8 +696,6 @@ setDefaultBankAccount = async (req: Request, res: Response) => {
           title: file.originalname,
           filePath: key,  
           verificationStatus: 'PENDING',
-          issuedAt,
-          expiresAt,
         });
 
         uploadResults.push({

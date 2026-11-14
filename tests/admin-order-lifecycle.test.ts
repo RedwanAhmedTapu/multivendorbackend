@@ -243,7 +243,7 @@ test("H-5: updateStatus CANCELLED is routed to the guarded cancelOrder; terminal
     s.set(AdminOrderService, "cancelOrder", async (...args: any[]) => (calls.push(args), { success: true }));
     const out = await AdminOrderService.updateStatus("O1", "A1", "CANCELLED", "dup");
     assert.deepEqual(out, { success: true, oldStatus: "CONFIRMED", newStatus: "CANCELLED" });
-    assert.deepEqual(calls, [["O1", "A1", "dup"]]);
+    assert.deepEqual(calls, [["O1", "A1", "dup", "OTHER"]]);
     for (status of ["DELIVERED", "CANCELLED", "REFUNDED"]) {
       await assert.rejects(AdminOrderService.updateStatus("O1", "A1", "CANCELLED"), /Cannot update status/);
     }

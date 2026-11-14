@@ -18,6 +18,7 @@ import { packageWeightKg, shipmentWeightKg, PACKAGE_WEIGHT_SELECT } from "../mod
 import { effectivePrice, samePrice } from "../modules/shared/pricing.ts";
 import { lockRefundableBalance, newRefundNumber, refundIdempotencyKeysEnabled, REFUND_EPSILON } from "./refund-balance.ts";
 import { lockOrderForReservation } from "./order-reservation.ts";
+import { promisedDispatchAt } from "../modules/vendor-performance/dispatch-sla.ts";
 const prisma = new PrismaClient();
 const accountingService = new AccountingService();
 
@@ -1016,8 +1017,9 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
       }
 
       // Dispatch SLA snapshot at placement: promisedDispatchAt is
-      // orderCreatedAt + the vendor's handlingDays, frozen on the row so a
-      // later change to the vendor setting never rewrites history.
+      // orderCreatedAt + the vendor's handlingDays BUSINESS days (weekends
+      // skipped, Asia/Dhaka — Phase 1.5), frozen on the row so a later change
+      // to the vendor setting never rewrites history.
       const handlingDaysByVendor = new Map(
         (
           await tx.vendor.findMany({
@@ -1027,11 +1029,8 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
         ).map((v) => [v.id, v.handlingDays]),
       );
       const orderCreatedAt = new Date();
-      const promisedDispatchAt = (vendorId: string) =>
-        new Date(
-          orderCreatedAt.getTime() +
-            (handlingDaysByVendor.get(vendorId) ?? 2) * 24 * 60 * 60 * 1000,
-        );
+      const promisedDispatchAtFor = (vendorId: string) =>
+        promisedDispatchAt(orderCreatedAt, handlingDaysByVendor.get(vendorId) ?? 2);
 
       const newOrder = await tx.order.create({
         data: {
@@ -1073,7 +1072,7 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
               fulfillmentStatus: FulfillmentStatus.UNFULFILLED,
               subtotal: money(qv.subtotal),
               shippingCost: money(qv.shippingCost),
-              promisedDispatchAt: promisedDispatchAt(qv.vendorId),
+              promisedDispatchAt: promisedDispatchAtFor(qv.vendorId),
               statusEvents: {
                 create: {
                   fromStatus: null,

@@ -632,7 +632,9 @@ export const VendorOrderService = {
         type: "ORDER",
         title: `Order ${newStatus}`,
         message: `Vendor order ${vendorOrderId} moved to ${newStatus}.`,
-        targetType: "EMPLOYEE",
+        // Phase 1.5: EMPLOYEE targetId carried a vendor id, so the alert never
+        // reached the store. Vendor notifications key on the vendor id.
+        targetType: "VENDOR",
         targetId: vendorId,
         orderId: vendorOrder.orderId,
       },

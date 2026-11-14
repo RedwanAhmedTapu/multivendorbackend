@@ -11,6 +11,10 @@ import type {
   RefundStatus,
 } from "@prisma/client";
 import { AccountingService } from "../services/accounting.services.ts";
+import {
+  ADMIN_CANCEL_CATEGORIES,
+  normalizeAdminCancelCategory,
+} from "../constants/order-cancel.ts";
 
 const accountingService = new AccountingService();
 
@@ -393,19 +397,23 @@ export const AdminOrderController = {
       }
 
       const { id } = req.params;
-      const { reason } = req.body;
+      const { reason, reasonCategory, note } = req.body;
 
-      if (!reason || reason.trim().length === 0) {
+      const category = normalizeAdminCancelCategory(reasonCategory);
+      if (!category) {
         return res.status(400).json({
           success: false,
-          message: "Cancellation reason is required",
+          message: `Cancellation reason category is required (${ADMIN_CANCEL_CATEGORIES.join(", ")})`,
         });
       }
+
+      const cancelNote = String(note ?? reason ?? "").trim();
 
       const result = await AdminOrderService.cancelOrder(
         id,
         adminId,
-        reason.trim(),
+        cancelNote,
+        category,
       );
 
       return res.json({

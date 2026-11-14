@@ -697,11 +697,9 @@ export class VendorService {
         },
       });
 
-      // Validity window (null = not supplied; a re-upload keeps the old dates
-      // unless the caller sends new ones).
-      const issuedAt = parseOptionalDate(data.issuedAt);
-      const expiresAt = parseOptionalDate(data.expiresAt);
-
+      // Phase 1.5: the upload request no longer carries a validity window.
+      // expiresAt is set only by the admin verification decision, so a vendor
+      // cannot blanket-apply one date to a whole batch.
       if (existingDocument) {
         // Delete old file from R2
         try {
@@ -721,8 +719,6 @@ export class VendorService {
             filePath: data.filePath,
             verificationStatus: data.verificationStatus || "PENDING",
             updatedAt: new Date(),
-            ...(issuedAt !== undefined ? { issuedAt } : {}),
-            ...(expiresAt !== undefined ? { expiresAt } : {}),
           },
         });
 
@@ -737,8 +733,6 @@ export class VendorService {
           title: data.title,
           filePath: data.filePath,
           verificationStatus: data.verificationStatus || "PENDING",
-          ...(issuedAt !== undefined ? { issuedAt } : {}),
-          ...(expiresAt !== undefined ? { expiresAt } : {}),
         },
       });
 

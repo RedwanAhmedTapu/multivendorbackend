@@ -20,6 +20,7 @@ import { runStockMutation } from "../modules/shared/stock-mutations.ts";
 import { lockRefundableBalance, REFUND_EPSILON } from "./refund-balance.ts";
 import { isReservationIntact, lockOrderForReservation, orderReservationIntact, STOCK_HOLD_REASON } from "./order-reservation.ts";
 import { reconciliationOf } from "./payment-reconciliation.ts";
+import { buildCancelReason, type AdminCancelCategory } from "../constants/order-cancel.ts";
 
 const accountingService = new AccountingService();
 
@@ -901,7 +902,7 @@ export const AdminOrderService = {
           status: "CANCELLED",
           cancelledAt: new Date(),
           cancelledByType: "ADMIN",
-          cancelReason: reason,
+          cancelReason: buildCancelReason("FRAUD", reason),
         },
       });
       if (subOrdersToCancel.length) {
@@ -941,7 +942,14 @@ export const AdminOrderService = {
     return { success: true };
   },
 
-  async cancelOrder(orderId: string, adminId: string, reason: string) {
+  async cancelOrder(
+    orderId: string,
+    adminId: string,
+    reason: string,
+    category: AdminCancelCategory = "OTHER",
+  ) {
+    // VendorOrder.cancelReason carries the category first, then the note.
+    const storedCancelReason = buildCancelReason(category, reason);
     const order = await prisma.order.findUnique({
       where: { id: orderId },
       include: {
@@ -1050,7 +1058,7 @@ export const AdminOrderService = {
           status: "CANCELLED",
           cancelledAt: new Date(),
           cancelledByType: "ADMIN",
-          cancelReason: reason,
+          cancelReason: storedCancelReason,
         },
       });
       if (subOrdersToCancel.length) {
@@ -1101,7 +1109,7 @@ export const AdminOrderService = {
       // customer's paid pre-delivery cancel — one PENDING refund for the paid
       // amount, created at most once, in this same transaction.
       if (paidPayment) {
-        await createCancellationRefundOnce(tx, orderId, reason, { initiatedBy: adminId, refundType: "ADMIN_INITIATED" });
+        await createCancellationRefundOnce(tx, orderId, storedCancelReason, { initiatedBy: adminId, refundType: "ADMIN_INITIATED" });
       }
 
       await tx.auditLog.create({
@@ -1109,7 +1117,7 @@ export const AdminOrderService = {
           action: "ORDER_CANCELLED",
           entity: "Order",
           entityId: orderId,
-          newData: { reason, cancelledBy: adminId },
+          newData: { reason: storedCancelReason, category, cancelledBy: adminId },
           userId: adminId,
         },
       });
@@ -1118,7 +1126,7 @@ export const AdminOrderService = {
     // Phase 3: same accounting as the customer path — reverse Event 0a for a
     // paid pre-delivery cancel (idempotent: no POSTED 0a voucher → no-op).
     if (paidPayment) {
-      await reverseEvent0aForOrder(orderId, `Admin cancel: ${reason}`, adminId);
+      await reverseEvent0aForOrder(orderId, `Admin cancel: ${storedCancelReason}`, adminId);
     }
 
     if (order.userId) {
@@ -1126,7 +1134,7 @@ export const AdminOrderService = {
         data: {
           type: "ORDER",
           title: "Order Cancelled",
-          message: `Your order has been cancelled. Reason: ${reason}`,
+          message: `Your order has been cancelled. Reason: ${storedCancelReason}`,
           targetType: "USER",
           targetId: order.userId,
           orderId,
@@ -1165,7 +1173,12 @@ export const AdminOrderService = {
     // release, courier booking cancellation, refund) and was silently
     // reversed by the next recalculateMasterOrderStatus.
     if (newStatus === "CANCELLED") {
-      await AdminOrderService.cancelOrder(orderId, adminId, note || "Cancelled via status update");
+      await AdminOrderService.cancelOrder(
+        orderId,
+        adminId,
+        note || "Cancelled via status update",
+        "OTHER",
+      );
       return { success: true, oldStatus, newStatus };
     }
 

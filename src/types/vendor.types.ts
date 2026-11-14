@@ -366,8 +366,10 @@ export interface VendorDocumentRequest {
   fileSize?: number;
   mimeType?: string;
   verificationStatus?: DocumentVerificationStatus;
-  /** ISO date strings (validity window); optional for all types. */
+  /** @deprecated Phase 1.5 — the upload no longer sets validity; only the
+   *  admin verification decision does. Kept so old clients still type-check. */
   issuedAt?: string | null;
+  /** @deprecated Phase 1.5 — see issuedAt. */
   expiresAt?: string | null;
 }
 

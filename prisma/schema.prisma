@@ -366,6 +366,10 @@ model Vendor {
   /// Whether the vendor is VAT-registered. VAT_CERTIFICATE is a required
   /// document only for these vendors (see constants/vendor-documents.ts).
   vatRegistered            Boolean                    @default(false)
+  /// Phase 2: set when a required KYC document is past expiry + grace. The
+  /// flag is reversible (cleared when the vendor is valid again) and is meant
+  /// to pause listings — Vendor.status is never rewritten by the KYC sweep.
+  kycRestrictedAt          DateTime?
   brands                   Brand[]
   catalogRequests          CatalogRequest[]
   sliders                  Slider[]                   @relation("VendorSliders")
@@ -412,6 +416,7 @@ model Vendor {
   orders                   VendorOrder[]
   payouts                  VendorPayout[]
   performance              VendorPerformance?
+  performanceSnapshots     VendorPerformanceSnapshot[]
   personalInfo             VendorPersonalInfo?
   productFieldRules        VendorProductFieldRule[]
   settings                 VendorSettings?
@@ -595,6 +600,8 @@ model VendorDocument {
   createdAt          DateTime                   @default(now())
   updatedAt          DateTime                   @updatedAt
   vendor             Vendor                     @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  /// Phase 2: one row per expiry reminder window actually sent (30/15/7).
+  kycNotices         VendorKycNotice[]
 
   @@index([vendorId])
   @@index([expiresAt])
@@ -725,6 +732,75 @@ model VendorPerformance {
   vendor             Vendor    @relation(fields: [vendorId], references: [id], onDelete: Cascade)
 
   @@map("vendor_performance")
+}
+
+/// Phase 2: a nightly 30-day metrics snapshot per vendor. Every metric is
+/// nullable on purpose — a vendor without enough data stores NULL, never a
+/// fabricated 0 (the score service renormalises over the available metrics).
+/// Score columns stay NULL until the score service (Phase 3) fills them.
+model VendorPerformanceSnapshot {
+  id          String   @id @default(cuid())
+  vendorId    String
+  /// Asia/Dhaka calendar day this snapshot describes (start of day, UTC).
+  day         DateTime @db.Date
+  periodDays  Int      @default(30)
+  /// Score config version used for the score columns (null until Phase 3).
+  configVersion String?
+
+  // ── 30-day metrics (all from VendorOrder / its children) ──────────────────
+  orderCount              Int?
+  acceptRate              Float?
+  medianAcceptMinutes     Float?
+  onTimeDispatchRate      Float?
+  avgDispatchDelayHours   Float?
+  vendorCancelRate        Float?
+  qualifiedProductCount   Int?
+  avgCompletenessPct      Float?
+  /// Sum of VendorOrder.subtotal over DELIVERED rows. Gross, pre-commission,
+  /// pre-refund — never the net the vendor is paid.
+  grossRevenue            Decimal? @db.Decimal(18, 4)
+  revenueGrowthPct        Float?
+  repeatBuyerRate         Float?
+  avgRating               Float?
+  returnRate              Float?
+  refundRate              Float?
+  kycValidWeightPct       Float?
+  kycStatus               String?
+  lastLoginAt             DateTime?
+  activeDays30            Int?
+
+  /// Denominators / counts behind each metric (see snapshot.ts).
+  sampleSizes Json?
+
+  // ── Score output (Phase 3) ────────────────────────────────────────────────
+  overallScore Float?
+  grade        String?
+  coveragePct  Float?
+  groupScores  Json?
+  flags        Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  vendor    Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  @@unique([vendorId, day])
+  @@index([day])
+  @@map("vendor_performance_snapshots")
+}
+
+/// Phase 2: idempotency ledger for KYC expiry reminders. One row per
+/// (document, window); the unique key is what makes the daily sweep safe to
+/// re-run.
+model VendorKycNotice {
+  id         String   @id @default(cuid())
+  documentId String
+  /// Days-before-expiry window that produced this reminder: 30, 15 or 7.
+  window     Int
+  notifiedAt DateTime @default(now())
+  document   VendorDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, window])
+  @@map("vendor_kyc_notices")
 }
 
 model VendorMessagingSetting {
@@ -2525,6 +2601,8 @@ model Product {
   isFeatured         Boolean                      @default(false)
   avgRating          Float                        @default(0)
   reviewCount        Int                          @default(0)
+  /// Phase 2: nightly-computed catalog completeness 0-100 (null = not scored).
+  completenessScore  Int?
   buyXOffers         BuyXGetYOffer[]              @relation("BuyProduct")
   getYOffers         BuyXGetYOffer[]              @relation("GetProduct")
   cart_items         cart_items[]
@@ -5803,6 +5881,10 @@ enum DocumentVerificationStatus {
   APPROVED
   REJECTED
   EXPIRED
+  /// Phase 2: an approved time-boxed document with no expiry on file. It does
+  /// not restrict the vendor (no date to expire), but earns half compliance
+  /// credit until the admin records a real expiry.
+  EXPIRY_UNKNOWN
 }
 
 enum SubscriptionPlan {

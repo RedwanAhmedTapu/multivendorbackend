@@ -80,6 +80,11 @@ import { createAdminSubscriptionRouter, createVendorSubscriptionRouter } from '.
 import { subscriptionJobs } from './modules/subscriptions/subscription.jobs.ts';
 import { createAdminPayoutRouter, createVendorPayoutRouter } from './modules/payouts/payout.routes.ts';
 import { payoutJobs } from './modules/payouts/payout.jobs.ts';
+import { vendorPerformanceJobs } from './modules/vendor-performance/performance.jobs.ts';
+import {
+  vendorPerformanceRouter,
+  adminVendorPerformanceRouter,
+} from './modules/vendor-performance/performance.routes.ts';
 import BrandRoutes from './routes/brand.routes.ts';
 import vendorProductFieldRuleRoutes from './routes/vendorProductFieldRule.routes.ts'; 
 import { setupChatModule } from "./modules/chat/chat.module.ts";
@@ -183,6 +188,9 @@ app.use("/api/customermanagement", customerRoutes);
 app.use("/api/user-orders", orderRoutes);
 app.use("/api/vendor-orders", vendorOrderRoutes);
 app.use("/api/admin-orders", adminOrderRoutes);
+// Vendor Performance (Phase 2): snapshot reads only — nightly jobs write them.
+app.use("/api/vendor-performance", vendorPerformanceRouter);
+app.use("/api/admin/vendor-performance", adminVendorPerformanceRouter);
 // Session-scoped notification inbox (read state + readAt).
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/admin-fraud-providers", fraudProviderAdminRoutes);
@@ -264,6 +272,7 @@ await startJobRunner((runner) => {
   for (const job of subscriptionJobs()) runner.register(job);
   for (const job of payoutJobs()) runner.register(job);
   for (const job of agentCommissionJobs()) runner.register(job);
+  for (const job of vendorPerformanceJobs()) runner.register(job);
 });
 
 // 1C-11: central error handler must be mounted AFTER all routes — Express'

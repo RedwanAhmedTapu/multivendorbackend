@@ -118,7 +118,7 @@ export function createSnapshotService(deps: SnapshotServiceDeps = {}) {
       previousDelivered,
       buyerRows,
       reviewRows,
-      documents,
+      documentRows,
       user,
     ] = await Promise.all([
       db.vendorOrder.count({ where: { ...base, createdAt: current } }),
@@ -207,10 +207,20 @@ export function createSnapshotService(deps: SnapshotServiceDeps = {}) {
       }),
       db.vendorDocument.findMany({
         where: { vendorId: vendor.id },
-        select: { type: true, status: true, expiresAt: true, createdAt: true },
+        select: { type: true, verificationStatus: true, expiresAt: true, createdAt: true },
       }),
       db.user.findUnique({ where: { vendorId: vendor.id }, select: { id: true } }),
     ]);
+
+    // The column is `verificationStatus`; the KYC helpers speak in `status`.
+    const documents = documentRows.map(
+      (doc: {
+        type: string;
+        verificationStatus: string;
+        expiresAt: Date | null;
+        createdAt: Date;
+      }) => ({ ...doc, status: doc.verificationStatus }),
+    );
 
     let lastLoginAt: Date | null = null;
     let loginDayKeys: string[] = [];

@@ -179,13 +179,22 @@ export function createKycSweepService(deps: KycSweepDeps = {}) {
           vatRegistered: true,
           kycRestrictedAt: true,
           documents: {
-            select: { id: true, type: true, status: true, expiresAt: true, createdAt: true },
+            select: { id: true, type: true, verificationStatus: true, expiresAt: true, createdAt: true },
           },
         },
       });
       if (!vendors.length) break;
 
-      for (const vendor of vendors) {
+      // The column is `verificationStatus`; the KYC rules speak in `status`.
+      const mapped: SweepVendor[] = vendors.map((vendor) => ({
+        ...vendor,
+        documents: vendor.documents.map((doc) => ({
+          ...doc,
+          status: (doc as unknown as { verificationStatus: string }).verificationStatus,
+        })),
+      }));
+
+      for (const vendor of mapped) {
         try {
           const result = await sweepVendor(vendor, now);
           totals.vendors += 1;

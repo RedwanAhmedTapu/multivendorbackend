@@ -21,7 +21,17 @@ export interface AdminListOptions {
   search?: string;
   grade?: string;
   kycStatus?: string;
+  /** Whitelisted server-side ordering (Phase 4). */
+  sort?: string;
 }
+
+const LIST_ORDER: Record<string, Record<string, unknown>> = {
+  vendor: { vendorId: "asc" },
+  score_desc: { overallScore: { sort: "desc", nulls: "last" } },
+  score_asc: { overallScore: { sort: "asc", nulls: "last" } },
+  coverage_desc: { coveragePct: { sort: "desc", nulls: "last" } },
+  coverage_asc: { coveragePct: { sort: "asc", nulls: "last" } },
+};
 
 /**
  * Phase 3.5: checklist messages are `{ en, bn }`. Rows written before that
@@ -106,15 +116,21 @@ export function createVendorPerformanceReadService(deps: { db?: PerformanceDb } 
     const page = Math.max(1, options.page || 1);
     const limit = Math.min(100, Math.max(1, options.limit || 20));
 
-    const latest = await db.vendorPerformanceSnapshot.findFirst({
+    // Two newest days: rows come from the latest, the trend arrow from the one
+    // before it. DISTINCT on day keeps this correct when a day is missing.
+    const recent: { day: Date }[] = await db.vendorPerformanceSnapshot.findMany({
+      distinct: ["day"],
       orderBy: { day: "desc" },
+      take: 2,
       select: { day: true },
     });
-    if (!latest) {
+    if (!recent.length) {
       return { day: null, items: [], page, limit, total: 0, totalPages: 0 };
     }
+    const day = recent[0].day;
+    const previousDay = recent[1]?.day ?? null;
 
-    const where: Record<string, unknown> = { day: latest.day };
+    const where: Record<string, unknown> = { day };
     if (options.grade) where.grade = options.grade;
     if (options.kycStatus) where.kycStatus = options.kycStatus;
     if (options.search) {
@@ -130,18 +146,46 @@ export function createVendorPerformanceReadService(deps: { db?: PerformanceDb } 
             select: { id: true, storeName: true, avatar: true, status: true, vatRegistered: true },
           },
         },
-        orderBy: { vendorId: "asc" },
+        orderBy: LIST_ORDER[options.sort ?? "vendor"] ?? LIST_ORDER.vendor,
         skip: (page - 1) * limit,
         take: limit,
       }),
     ]);
 
+    let previousByVendor = new Map<
+      string,
+      { overallScore: number | null; grade: string | null }
+    >();
+    if (previousDay && rows.length) {
+      const previousRows: {
+        vendorId: string;
+        overallScore: number | null;
+        grade: string | null;
+      }[] = await db.vendorPerformanceSnapshot.findMany({
+        where: { day: previousDay, vendorId: { in: rows.map((row: { vendorId: string }) => row.vendorId) } },
+        select: { vendorId: true, overallScore: true, grade: true },
+      });
+      previousByVendor = new Map(
+        previousRows.map((row) => [
+          row.vendorId,
+          { overallScore: row.overallScore ?? null, grade: row.grade ?? null },
+        ]),
+      );
+    }
+
     return {
-      day: latest.day,
-      items: rows.map((row: Record<string, any>) => ({
-        vendor: row.vendor,
-        ...snapshotToView(row),
-      })),
+      day,
+      previousDay,
+      items: rows.map((row: Record<string, any>) => {
+        const previous = previousByVendor.get(row.vendorId);
+        return {
+          vendor: row.vendor,
+          previous: previous
+            ? { day: previousDay, overallScore: previous.overallScore, grade: previous.grade }
+            : null,
+          ...snapshotToView(row),
+        };
+      }),
       page,
       limit,
       total,
@@ -158,15 +202,21 @@ export function createVendorPerformanceReadService(deps: { db?: PerformanceDb } 
       return {
         day: null,
         total: 0,
+        averageScore: null,
+        scoredVendors: 0,
+        needsAttention: 0,
         grades: [] as { grade: string; count: number }[],
         coverage: coverageHistogram([]),
         groupAverages: averageGroupScores([]),
       };
     }
 
-    const rows: DistributionSnapshotRow[] = await db.vendorPerformanceSnapshot.findMany({
+    const rows: (DistributionSnapshotRow & {
+      overallScore?: number | null;
+      grade?: string | null;
+    })[] = await db.vendorPerformanceSnapshot.findMany({
       where: { day: latest.day },
-      select: { coveragePct: true, groupScores: true },
+      select: { coveragePct: true, groupScores: true, overallScore: true, grade: true },
     });
 
     const gradeRows: { grade: string; _count: { _all: number } }[] =
@@ -180,9 +230,22 @@ export function createVendorPerformanceReadService(deps: { db?: PerformanceDb } 
       .map((row) => ({ grade: row.grade, count: row._count?._all ?? 0 }))
       .sort((a, b) => b.count - a.count || a.grade.localeCompare(b.grade));
 
+    const scored = rows.filter((row) => typeof row.overallScore === "number");
+    const averageScore = scored.length
+      ? Math.round(
+          (scored.reduce((sum, row) => sum + (row.overallScore as number), 0) / scored.length) * 10,
+        ) / 10
+      : null;
+    const needsAttention = rows.filter(
+      (row) => row.grade === "AT_RISK" || row.grade === "NOT_ENOUGH_DATA",
+    ).length;
+
     return {
       day: latest.day,
       total: rows.length,
+      averageScore,
+      scoredVendors: scored.length,
+      needsAttention,
       grades,
       coverage: coverageHistogram(rows),
       groupAverages: averageGroupScores(rows),

@@ -11,6 +11,8 @@ import {
   vendorPerformanceAdminService,
   type AdminActor,
 } from "./performance.admin.service.ts";
+import { vendorPerformanceDetailService } from "./performance.detail.service.ts";
+import { vendorPerformanceVisibleToVendors } from "./performance.config.ts";
 
 const actorOf = (req: AuthRequest): AdminActor => ({
   userId: req.user?.rawId ?? null,
@@ -63,6 +65,7 @@ export const VendorPerformanceController = {
         search: typeof req.query.search === "string" ? req.query.search : undefined,
         grade: typeof req.query.grade === "string" ? req.query.grade : undefined,
         kycStatus: typeof req.query.kycStatus === "string" ? req.query.kycStatus : undefined,
+        sort: typeof req.query.sort === "string" ? req.query.sort : undefined,
       });
       return res.json({ success: true, ...data });
     } catch (error: any) {
@@ -126,9 +129,50 @@ export const VendorPerformanceController = {
   async getConfig(_req: AuthRequest, res: Response) {
     try {
       const data = await vendorPerformanceAdminService.getActiveConfig();
-      return res.json({ success: true, ...data });
+      return res.json({
+        success: true,
+        ...data,
+        shadowMode: { visibleToVendors: vendorPerformanceVisibleToVendors() },
+      });
     } catch (error: any) {
       return fail(res, error, "Failed to load score config");
+    }
+  },
+
+  async vendorHistory(req: AuthRequest, res: Response) {
+    try {
+      const { vendorId } = req.params;
+      const days = Number.parseInt(String(req.query.days ?? "24"), 10);
+      const data = await vendorPerformanceDetailService.getHistory(
+        vendorId,
+        Number.isFinite(days) ? days : 24,
+      );
+      return res.json({ success: true, ...data });
+    } catch (error: any) {
+      return fail(res, error, "Failed to load vendor score history");
+    }
+  },
+
+  async vendorCatalog(req: AuthRequest, res: Response) {
+    try {
+      const { vendorId } = req.params;
+      const limit = Number.parseInt(String(req.query.limit ?? "50"), 10);
+      const data = await vendorPerformanceDetailService.getCatalog(
+        vendorId,
+        Number.isFinite(limit) ? limit : 50,
+      );
+      return res.json({ success: true, ...data });
+    } catch (error: any) {
+      return fail(res, error, "Failed to load vendor catalog");
+    }
+  },
+
+  async vendorKyc(req: AuthRequest, res: Response) {
+    try {
+      const data = await vendorPerformanceDetailService.getKyc(req.params.vendorId);
+      return res.json({ success: true, ...data });
+    } catch (error: any) {
+      return fail(res, error, "Failed to load vendor KYC documents");
     }
   },
 

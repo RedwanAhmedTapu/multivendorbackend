@@ -17,6 +17,7 @@ export type MetricKey =
   | "medianAcceptMinutes"
   | "onTimeDispatchRate"
   | "vendorCancelRate"
+  | "vendorFaultCancelRate"
   | "qualifiedProductCount"
   | "avgCompletenessPct"
   | "avgRating"
@@ -33,6 +34,7 @@ export const METRIC_KEYS: readonly MetricKey[] = [
   "medianAcceptMinutes",
   "onTimeDispatchRate",
   "vendorCancelRate",
+  "vendorFaultCancelRate",
   "qualifiedProductCount",
   "avgCompletenessPct",
   "avgRating",
@@ -105,7 +107,9 @@ export const DEFAULT_SCORE_CONFIG: ScoreConfig = {
         { key: "acceptRate", weight: 40, scale: "linear", at100: 95, at0: 70 },
         { key: "medianAcceptMinutes", weight: 20, scale: "linear", at100: 30, at0: 240 },
         { key: "onTimeDispatchRate", weight: 30, scale: "linear", at100: 95, at0: 70 },
-        { key: "vendorCancelRate", weight: 10, scale: "linear", at100: 1, at0: 10 },
+        // There is no vendor-initiated cancel endpoint yet, so vendorCancelRate
+        // is always NULL; the score uses admin categories that fault the vendor.
+        { key: "vendorFaultCancelRate", weight: 10, scale: "linear", at100: 1, at0: 10 },
       ],
     },
     {
@@ -246,6 +250,143 @@ export interface ScoreConfigStore {
   vendorPerformanceConfig?: {
     findFirst(args: Record<string, unknown>): Promise<{ config: unknown } | null>;
   };
+}
+
+export interface ScoreConfigValidation {
+  valid: boolean;
+  errors: string[];
+  config?: ScoreConfig;
+}
+
+const WEIGHT_EPSILON = 0.01;
+const round2 = (value: number) => Math.round(value * 100) / 100;
+
+/**
+ * Strict validation for a config published through the admin API. Unlike
+ * resolveScoreConfig (which silently falls back), this reports every problem so
+ * a bad weight set is never saved. Weights must sum to 100 (group totals and
+ * within-group totals) and every linear metric needs two distinct thresholds.
+ */
+export function validateScoreConfig(raw: unknown): ScoreConfigValidation {
+  const r = asRecord(raw);
+  if (!r) return { valid: false, errors: ["config must be an object"] };
+  const errors: string[] = [];
+
+  if (typeof r.version !== "string" || !r.version.trim()) errors.push("version is required");
+
+  if (!isFiniteNumber(r.notEnoughDataCoveragePct) || r.notEnoughDataCoveragePct < 0 || r.notEnoughDataCoveragePct > 100) {
+    errors.push("notEnoughDataCoveragePct must be a number between 0 and 100");
+  }
+  if (!isFiniteNumber(r.atRiskScoreCap) || r.atRiskScoreCap < 0 || r.atRiskScoreCap > 100) {
+    errors.push("atRiskScoreCap must be a number between 0 and 100");
+  }
+  if (!isFiniteNumber(r.catalogFlagMinProducts) || r.catalogFlagMinProducts <= 0) {
+    errors.push("catalogFlagMinProducts must be a positive number");
+  }
+
+  if (!Array.isArray(r.groups) || !r.groups.length) {
+    errors.push("groups must be a non-empty array");
+  } else {
+    let groupTotal = 0;
+    const groupKeys = new Set<string>();
+    r.groups.forEach((entry, index) => {
+      const group = asRecord(entry);
+      if (!group) {
+        errors.push(`groups[${index}] must be an object`);
+        return;
+      }
+      const key = typeof group.key === "string" && group.key.trim() ? group.key.trim() : null;
+      const label = key ?? `groups[${index}]`;
+      if (!key) errors.push(`${label}: key is required`);
+      else if (groupKeys.has(key)) errors.push(`${label}: duplicate group key`);
+      else groupKeys.add(key);
+
+      if (!isFiniteNumber(group.weight) || group.weight <= 0) {
+        errors.push(`${label}: weight must be a positive number`);
+      } else {
+        groupTotal += group.weight;
+      }
+
+      if (!Array.isArray(group.metrics) || !group.metrics.length) {
+        errors.push(`${label}: metrics must be a non-empty array`);
+        return;
+      }
+      let metricTotal = 0;
+      const metricKeys = new Set<string>();
+      group.metrics.forEach((metricEntry, metricIndex) => {
+        const metric = asRecord(metricEntry);
+        if (!metric) {
+          errors.push(`${label}.metrics[${metricIndex}] must be an object`);
+          return;
+        }
+        const metricKey =
+          typeof metric.key === "string" && METRIC_KEYS.includes(metric.key as MetricKey)
+            ? (metric.key as MetricKey)
+            : null;
+        const metricLabel = metricKey ? `${label}.${metricKey}` : `${label}.metrics[${metricIndex}]`;
+        if (!metricKey) errors.push(`${metricLabel}: unknown metric key`);
+        else if (metricKeys.has(metricKey)) errors.push(`${metricLabel}: duplicate metric`);
+        else metricKeys.add(metricKey);
+
+        if (!isFiniteNumber(metric.weight) || metric.weight <= 0) {
+          errors.push(`${metricLabel}: weight must be a positive number`);
+        } else {
+          metricTotal += metric.weight;
+        }
+
+        if (metric.scale === "linear") {
+          if (!isFiniteNumber(metric.at100) || !isFiniteNumber(metric.at0)) {
+            errors.push(`${metricLabel}: linear scale needs numeric at100 and at0`);
+          } else if (metric.at100 === metric.at0) {
+            errors.push(`${metricLabel}: at100 and at0 must differ`);
+          }
+        } else if (metric.scale === "cap") {
+          if (!isFiniteNumber(metric.target) || metric.target <= 0) {
+            errors.push(`${metricLabel}: cap scale needs a positive target`);
+          }
+        } else if (metric.scale !== "identity") {
+          errors.push(`${metricLabel}: scale must be linear, cap or identity`);
+        }
+      });
+      if (Math.abs(metricTotal - 100) > WEIGHT_EPSILON) {
+        errors.push(`${label}: metric weights must sum to 100 (got ${round2(metricTotal)})`);
+      }
+    });
+    if (Math.abs(groupTotal - 100) > WEIGHT_EPSILON) {
+      errors.push(`group weights must sum to 100 (got ${round2(groupTotal)})`);
+    }
+  }
+
+  if (!Array.isArray(r.gradeBands) || !r.gradeBands.length) {
+    errors.push("gradeBands must be a non-empty array");
+  } else {
+    const bands = r.gradeBands.map((entry) => asRecord(entry));
+    bands.forEach((band, index) => {
+      if (!band) {
+        errors.push(`gradeBands[${index}] must be an object`);
+        return;
+      }
+      if (band.grade !== "A" && band.grade !== "B" && band.grade !== "C" && band.grade !== "D") {
+        errors.push(`gradeBands[${index}]: grade must be A, B, C or D`);
+      }
+      if (!isFiniteNumber(band.min) || band.min < 0 || band.min > 100) {
+        errors.push(`gradeBands[${index}]: min must be between 0 and 100`);
+      }
+    });
+    const mins = bands
+      .filter((band): band is Record<string, unknown> => band !== null)
+      .map((band) => band.min)
+      .filter(isFiniteNumber);
+    if (mins.some((min, index) => index > 0 && min >= mins[index - 1])) {
+      errors.push("gradeBands must be ordered by descending min");
+    }
+    if (mins.length && Math.min(...mins) > 0) {
+      errors.push("gradeBands must include a band starting at 0");
+    }
+  }
+
+  if (errors.length) return { valid: false, errors };
+  return { valid: true, errors: [], config: resolveScoreConfig(raw) };
 }
 
 /**

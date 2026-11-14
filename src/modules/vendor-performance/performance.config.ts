@@ -33,3 +33,14 @@ export const DEFAULT_PERFORMANCE_CONFIG: VendorPerformanceConfig = {
 
 /** Recorded on every snapshot row so a later config change is traceable. */
 export const PERFORMANCE_CONFIG_VERSION = "phase2-v1";
+
+/**
+ * Phase 3.5 shadow mode. Unless VENDOR_PERFORMANCE_VISIBLE_TO_VENDORS is
+ * "1"/"true", the vendor-facing performance endpoint answers 403 and only the
+ * admin surface is available.
+ */
+export function vendorPerformanceVisibleToVendors(): boolean {
+  return /^(1|true)$/i.test(
+    String(process.env.VENDOR_PERFORMANCE_VISIBLE_TO_VENDORS ?? "").trim(),
+  );
+}

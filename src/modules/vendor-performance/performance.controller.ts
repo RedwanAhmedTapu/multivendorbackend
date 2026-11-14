@@ -1,12 +1,38 @@
 // src/modules/vendor-performance/performance.controller.ts
 //
-// Phase 2 read endpoints. The vendor id always comes from the session
-// (requireVendorPermission puts it on req.vendorScope); no request field can
-// select another vendor.
+// Phase 2 read endpoints + Phase 3.5 admin write surface. The vendor id always
+// comes from the session (requireVendorPermission puts it on req.user.vendorId);
+// no request field can select another vendor.
 
 import type { Response } from "express";
 import type { AuthRequest } from "../../middlewares/auth.middleware.ts";
 import { vendorPerformanceReadService } from "./performance.read.service.ts";
+import {
+  vendorPerformanceAdminService,
+  type AdminActor,
+} from "./performance.admin.service.ts";
+
+const actorOf = (req: AuthRequest): AdminActor => ({
+  userId: req.user?.rawId ?? null,
+  ipAddress: req.ip ?? null,
+  userAgent: typeof req.headers?.["user-agent"] === "string" ? req.headers["user-agent"] : null,
+});
+
+const fail = (res: Response, error: any, fallback: string) => {
+  const status = error?.statusCode ?? 500;
+  if (status >= 500) console.error(fallback, error);
+  return res.status(status).json({
+    success: false,
+    message: error?.message ?? fallback,
+    ...(Array.isArray(error?.errors) ? { errors: error.errors } : {}),
+  });
+};
+
+const parseBool = (value: unknown): boolean | undefined => {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value === "boolean") return value;
+  return /^(1|true|yes)$/i.test(String(value));
+};
 
 export const VendorPerformanceController = {
   async getMine(req: AuthRequest, res: Response) {
@@ -23,11 +49,7 @@ export const VendorPerformanceController = {
         ...(data ? {} : { message: "No performance snapshot yet" }),
       });
     } catch (error: any) {
-      console.error("VendorPerformanceController.getMine error:", error);
-      return res.status(500).json({
-        success: false,
-        message: "Failed to load vendor performance",
-      });
+      return fail(res, error, "Failed to load vendor performance");
     }
   },
 
@@ -44,11 +66,82 @@ export const VendorPerformanceController = {
       });
       return res.json({ success: true, ...data });
     } catch (error: any) {
-      console.error("VendorPerformanceController.adminList error:", error);
-      return res.status(500).json({
-        success: false,
-        message: "Failed to load vendor performance snapshots",
+      return fail(res, error, "Failed to load vendor performance snapshots");
+    }
+  },
+
+  async distribution(_req: AuthRequest, res: Response) {
+    try {
+      const data = await vendorPerformanceReadService.getDistribution();
+      return res.json({ success: true, ...data });
+    } catch (error: any) {
+      return fail(res, error, "Failed to load score distribution");
+    }
+  },
+
+  /** POST /admin/vendor-performance/run?vendorId=…&dryRun=true */
+  async runSnapshot(req: AuthRequest, res: Response) {
+    try {
+      const vendorId = typeof req.query.vendorId === "string" ? req.query.vendorId.trim() : "";
+      if (!vendorId) {
+        return res.status(400).json({ success: false, message: "vendorId is required" });
+      }
+      const dryRun = parseBool(req.query.dryRun) !== false; // dry run is the safe default
+      const data = await vendorPerformanceAdminService.runSnapshot(vendorId, dryRun);
+      return res.json({ success: true, ...data });
+    } catch (error: any) {
+      return fail(res, error, "Failed to run vendor performance snapshot");
+    }
+  },
+
+  async expiryMissing(req: AuthRequest, res: Response) {
+    try {
+      const page = Number.parseInt(String(req.query.page ?? "1"), 10);
+      const limit = Number.parseInt(String(req.query.limit ?? "20"), 10);
+      const data = await vendorPerformanceAdminService.listExpiryMissing({
+        page: Number.isFinite(page) ? page : 1,
+        limit: Number.isFinite(limit) ? limit : 20,
       });
+      return res.json({ success: true, ...data });
+    } catch (error: any) {
+      return fail(res, error, "Failed to load documents missing an expiry date");
+    }
+  },
+
+  /** PATCH /admin/vendor-performance/documents/:documentId/expiry */
+  async setDocumentExpiry(req: AuthRequest, res: Response) {
+    try {
+      const { documentId } = req.params;
+      const data = await vendorPerformanceAdminService.setDocumentExpiry(
+        documentId,
+        req.body?.expiresAt,
+        actorOf(req),
+      );
+      return res.json({ success: true, ...data });
+    } catch (error: any) {
+      return fail(res, error, "Failed to set document expiry");
+    }
+  },
+
+  async getConfig(_req: AuthRequest, res: Response) {
+    try {
+      const data = await vendorPerformanceAdminService.getActiveConfig();
+      return res.json({ success: true, ...data });
+    } catch (error: any) {
+      return fail(res, error, "Failed to load score config");
+    }
+  },
+
+  /** POST /admin/vendor-performance/config — body: { config, note? } */
+  async publishConfig(req: AuthRequest, res: Response) {
+    try {
+      const data = await vendorPerformanceAdminService.publishConfig(
+        { config: req.body?.config, note: req.body?.note ?? null },
+        actorOf(req),
+      );
+      return res.status(201).json({ success: true, ...data });
+    } catch (error: any) {
+      return fail(res, error, "Failed to publish score config");
     }
   },
 };

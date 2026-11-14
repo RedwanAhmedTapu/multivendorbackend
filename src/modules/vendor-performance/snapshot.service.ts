@@ -64,6 +64,25 @@ interface SnapshotExtras {
 interface CollectedSnapshot {
   raw: RawVendorMetrics;
   extras: SnapshotExtras;
+  productScores: ProductScore[];
+}
+
+export interface RunOneOptions {
+  /** Defaults to true: an admin preview never writes unless asked to. */
+  dryRun?: boolean;
+}
+
+interface ProductScore {
+  id: string;
+  score: number;
+  stored: number | null;
+}
+
+interface ComputedSnapshot {
+  vendorId: string;
+  day: Date;
+  fields: Record<string, unknown>;
+  productScores: ProductScore[];
 }
 
 const inPeriod = (start: Date, end: Date) => ({ gte: start, lt: end });
@@ -89,7 +108,7 @@ export function createSnapshotService(deps: SnapshotServiceDeps = {}) {
       cancelledBeforeAccept,
       acceptRows,
       dispatchRows,
-      vendorCancelled,
+      vendorFaultCancelled,
       deliveredCount,
       returnRows,
       refundCount,
@@ -126,8 +145,19 @@ export function createSnapshotService(deps: SnapshotServiceDeps = {}) {
         },
         select: { shippedAt: true, promisedDispatchAt: true },
       }),
+      // No vendor-initiated cancel endpoint exists yet, so the only reliable
+      // vendor-fault signal is the admin reason category.
       db.vendorOrder.count({
-        where: { ...base, createdAt: current, status: "CANCELLED", cancelledByType: "VENDOR" },
+        where: {
+          ...base,
+          createdAt: current,
+          status: "CANCELLED",
+          cancelledByType: "ADMIN",
+          OR: [
+            { cancelReason: { startsWith: "VENDOR_UNABLE" } },
+            { cancelReason: { startsWith: "OUT_OF_STOCK" } },
+          ],
+        },
       }),
       db.vendorOrder.count({ where: { ...base, status: "DELIVERED", deliveredAt: current } }),
       db.vendorReturn.findMany({
@@ -219,13 +249,14 @@ export function createSnapshotService(deps: SnapshotServiceDeps = {}) {
       }),
     );
 
-    // Persist the job-computed catalog score (null = never scored).
-    for (const [index, product] of products.entries()) {
-      const score = productCompleteness(productInputs[index], config).completenessScore;
-      if (product.completenessScore !== score) {
-        await db.product.update({ where: { id: product.id }, data: { completenessScore: score } });
-      }
-    }
+    // The score is job output; a dry run returns these rows without writing.
+    const productScores = products.map(
+      (product: { id: string; completenessScore: number | null }, index: number) => ({
+        id: product.id,
+        score: productCompleteness(productInputs[index], config).completenessScore,
+        stored: product.completenessScore,
+      }),
+    );
 
     const ctx = {
       accountType: vendor.accountType,
@@ -268,7 +299,7 @@ export function createSnapshotService(deps: SnapshotServiceDeps = {}) {
             promisedAt: row.promisedDispatchAt,
           }),
         ),
-        vendorCancelled,
+        vendorFaultCancelled,
         returnCount: returnRows.filter(
           (row: { refund: { status: string } | null }) =>
             !row.refund || !["REJECTED", "FAILED"].includes(row.refund.status),
@@ -303,18 +334,18 @@ export function createSnapshotService(deps: SnapshotServiceDeps = {}) {
           kycStatus: kycStatus(documents, ctx, now, kycConfig),
         },
       },
+      productScores,
     };
   }
 
-  async function snapshotVendor(
+  async function computeSnapshot(
     vendor: VendorRow,
     now: Date,
-    scoreConfig: ScoreConfig = DEFAULT_SCORE_CONFIG,
-  ) {
+    scoreConfig: ScoreConfig,
+  ): Promise<ComputedSnapshot> {
     const window = periodWindow(now, config.periodDays);
-    const { raw, extras } = await collect(vendor, now);
+    const { raw, extras, productScores } = await collect(vendor, now);
     const metrics = assembleSnapshotMetrics(raw, config);
-    const day = window.dayDate;
 
     const scoreContext = {
       evaluatedAt: now,
@@ -329,28 +360,91 @@ export function createSnapshotService(deps: SnapshotServiceDeps = {}) {
       scoreConfig,
     );
 
-    const fields = {
-      periodDays: config.periodDays,
-      configVersion: `${PERFORMANCE_CONFIG_VERSION}+${scoreConfig.version}`,
-      ...metrics,
-      overallScore: score.overallScore,
-      grade: score.grade,
-      coveragePct: score.coveragePct,
-      groupScores: score.groupScores,
-      flags: score.flags,
-      checklist,
+    return {
+      vendorId: vendor.id,
+      day: window.dayDate,
+      productScores,
+      fields: {
+        periodDays: config.periodDays,
+        configVersion: `${PERFORMANCE_CONFIG_VERSION}+${scoreConfig.version}`,
+        ...metrics,
+        overallScore: score.overallScore,
+        grade: score.grade,
+        coveragePct: score.coveragePct,
+        groupScores: score.groupScores,
+        flags: score.flags,
+        checklist,
+      },
     };
+  }
+
+  async function persistSnapshot(computed: ComputedSnapshot) {
+    for (const product of computed.productScores) {
+      if (product.stored !== product.score) {
+        await db.product.update({
+          where: { id: product.id },
+          data: { completenessScore: product.score },
+        });
+      }
+    }
 
     await db.vendorPerformanceSnapshot.upsert({
-      where: { vendorId_day: { vendorId: vendor.id, day } },
+      where: { vendorId_day: { vendorId: computed.vendorId, day: computed.day } },
       create: {
-        vendorId: vendor.id,
-        day,
-        ...fields,
+        vendorId: computed.vendorId,
+        day: computed.day,
+        ...computed.fields,
       },
-      update: fields,
+      update: computed.fields,
     });
   }
+
+  async function snapshotVendor(
+    vendor: VendorRow,
+    now: Date,
+    scoreConfig: ScoreConfig = DEFAULT_SCORE_CONFIG,
+  ) {
+    const computed = await computeSnapshot(vendor, now, scoreConfig);
+    await persistSnapshot(computed);
+    return computed;
+  }
+
+  /**
+   * Compute one vendor's snapshot. `runOne` is what the admin manual trigger
+   * calls; with dryRun (the default) nothing is written — products and the
+   * snapshot row are only previewed.
+   */
+  async function runOne(vendorId: string, options: RunOneOptions = {}, now: Date = new Date()) {
+    const dryRun = options.dryRun !== false;
+    const vendor: VendorRow | null = await db.vendor.findUnique({
+      where: { id: vendorId },
+      select: { id: true, accountType: true, vatRegistered: true },
+    });
+    if (!vendor) {
+      throw Object.assign(new Error("Vendor not found"), { statusCode: 404 });
+    }
+
+    const scoreConfig = await loadActiveScoreConfig(db);
+    const computed = await computeSnapshot(vendor, now, scoreConfig);
+    if (!dryRun) await persistSnapshot(computed);
+
+    return {
+      dryRun,
+      vendorId: computed.vendorId,
+      day: computed.day,
+      snapshot: computed.fields,
+      productCompleteness: computed.productScores.map((product) => ({
+        productId: product.id,
+        completenessScore: product.score,
+        current: product.stored,
+        written: !dryRun && product.stored !== product.score,
+      })),
+    };
+  }
+
+  /** Dry-run lookup used by the admin preview endpoint. */
+  const previewVendor = (vendorId: string, now: Date = new Date()) =>
+    runOne(vendorId, { dryRun: true }, now);
 
   async function run(now: Date = new Date()) {
     const scoreConfig = await loadActiveScoreConfig(db);
@@ -385,7 +479,7 @@ export function createSnapshotService(deps: SnapshotServiceDeps = {}) {
     return { processed, failed };
   }
 
-  return { run, snapshotVendor };
+  return { run, snapshotVendor, runOne, previewVendor };
 }
 
 export const snapshotService = createSnapshotService();

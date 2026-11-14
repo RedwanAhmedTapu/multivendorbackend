@@ -5,6 +5,12 @@
 // zeros. Admin lists read the newest snapshot day and join the vendor row.
 
 import { prisma } from "../../config/prisma.ts";
+import {
+  averageGroupScores,
+  coverageHistogram,
+  type DistributionSnapshotRow,
+} from "./distribution.ts";
+import type { ChecklistAction, LocalizedText } from "./scoring.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type PerformanceDb = any;
@@ -15,6 +21,35 @@ export interface AdminListOptions {
   search?: string;
   grade?: string;
   kycStatus?: string;
+}
+
+/**
+ * Phase 3.5: checklist messages are `{ en, bn }`. Rows written before that
+ * change carried a plain string, so normalise both shapes on read.
+ */
+export function normalizeChecklist(value: unknown): ChecklistAction[] | null {
+  if (!Array.isArray(value)) return null;
+  const actions: ChecklistAction[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    const action = entry as Record<string, unknown>;
+    const rawMessage = action.message;
+    let message: LocalizedText;
+    if (rawMessage && typeof rawMessage === "object") {
+      const localized = rawMessage as Record<string, unknown>;
+      const en = String(localized.en ?? "");
+      message = { en, bn: String(localized.bn ?? en) };
+    } else {
+      const text = String(rawMessage ?? "");
+      message = { en: text, bn: text };
+    }
+    actions.push({
+      code: String(action.code ?? ""),
+      message,
+      impact: Number(action.impact ?? 0),
+    });
+  }
+  return actions;
 }
 
 export function snapshotToView(row: Record<string, any>) {
@@ -30,6 +65,7 @@ export function snapshotToView(row: Record<string, any>) {
       onTimeDispatchRate: row.onTimeDispatchRate,
       avgDispatchDelayHours: row.avgDispatchDelayHours,
       vendorCancelRate: row.vendorCancelRate,
+      vendorFaultCancelRate: row.vendorFaultCancelRate ?? null,
       qualifiedProductCount: row.qualifiedProductCount,
       avgCompletenessPct: row.avgCompletenessPct,
       grossRevenue: row.grossRevenue != null ? Number(row.grossRevenue) : null,
@@ -51,7 +87,7 @@ export function snapshotToView(row: Record<string, any>) {
       flags: row.flags ?? null,
     },
     sampleSizes: row.sampleSizes ?? null,
-    checklist: row.checklist ?? null,
+    checklist: normalizeChecklist(row.checklist),
   };
 }
 
@@ -113,7 +149,47 @@ export function createVendorPerformanceReadService(deps: { db?: PerformanceDb } 
     };
   }
 
-  return { getVendorSnapshot, listAdmin };
+  async function getDistribution() {
+    const latest = await db.vendorPerformanceSnapshot.findFirst({
+      orderBy: { day: "desc" },
+      select: { day: true },
+    });
+    if (!latest) {
+      return {
+        day: null,
+        total: 0,
+        grades: [] as { grade: string; count: number }[],
+        coverage: coverageHistogram([]),
+        groupAverages: averageGroupScores([]),
+      };
+    }
+
+    const rows: DistributionSnapshotRow[] = await db.vendorPerformanceSnapshot.findMany({
+      where: { day: latest.day },
+      select: { coveragePct: true, groupScores: true },
+    });
+
+    const gradeRows: { grade: string; _count: { _all: number } }[] =
+      await db.vendorPerformanceSnapshot.groupBy({
+        by: ["grade"],
+        where: { day: latest.day },
+        _count: { _all: true },
+      });
+
+    const grades = gradeRows
+      .map((row) => ({ grade: row.grade, count: row._count?._all ?? 0 }))
+      .sort((a, b) => b.count - a.count || a.grade.localeCompare(b.grade));
+
+    return {
+      day: latest.day,
+      total: rows.length,
+      grades,
+      coverage: coverageHistogram(rows),
+      groupAverages: averageGroupScores(rows),
+    };
+  }
+
+  return { getVendorSnapshot, listAdmin, getDistribution };
 }
 
 export const vendorPerformanceReadService = createVendorPerformanceReadService();

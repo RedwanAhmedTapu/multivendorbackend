@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import {
   DEFAULT_SCORE_CONFIG,
   resolveScoreConfig,
+  validateScoreConfig,
   type MetricRule,
 } from "../src/modules/vendor-performance/scoring.config.ts";
 import {
@@ -39,6 +40,7 @@ const metrics = (overrides: Partial<ScoreMetrics> = {}): ScoreMetrics => ({
   medianAcceptMinutes: null,
   onTimeDispatchRate: null,
   vendorCancelRate: null,
+  vendorFaultCancelRate: null,
   qualifiedProductCount: null,
   avgCompletenessPct: null,
   revenueGrowthPct: null,
@@ -59,6 +61,7 @@ const perfectMetrics = (overrides: Partial<ScoreMetrics> = {}): ScoreMetrics =>
     medianAcceptMinutes: 30,
     onTimeDispatchRate: 95,
     vendorCancelRate: 1,
+    vendorFaultCancelRate: 1,
     qualifiedProductCount: 10,
     avgCompletenessPct: 100,
     avgRating: 4.5,
@@ -125,13 +128,29 @@ test("a group renormalises over the metrics that actually have data", () => {
   assert.equal(result.coveragePct, 12);
 });
 
+test("vendorCancelRate is not a scored metric; the fault rate is", () => {
+  // The legacy column being null (or even 0) must not enter the coverage.
+  const legacyOnly = computeVendorScore(
+    metrics({ acceptRate: 95, vendorCancelRate: 0 }),
+    context(),
+  );
+  assert.equal(legacyOnly.coveragePct, 12);
+
+  const faultRate = computeVendorScore(
+    metrics({ acceptRate: 95, vendorFaultCancelRate: 1 }),
+    context(),
+  );
+  assert.equal(faultRate.coveragePct, 15);
+  assert.equal(faultRate.groupScores.order, 100);
+});
+
 test("overall renormalises over the available groups and reports coverage", () => {
   const result = computeVendorScore(
     metrics({
       acceptRate: 95,
       medianAcceptMinutes: 135,
       onTimeDispatchRate: 82.5,
-      vendorCancelRate: 5.5,
+      vendorFaultCancelRate: 5.5,
       qualifiedProductCount: 5,
       avgCompletenessPct: 100,
     }),
@@ -214,7 +233,7 @@ test("a real zero is data too — it scores 0 instead of becoming null", () => {
       acceptRate: 0,
       medianAcceptMinutes: 240,
       onTimeDispatchRate: 0,
-      vendorCancelRate: 10,
+      vendorFaultCancelRate: 10,
     }),
     context(),
   );
@@ -242,9 +261,14 @@ test("checklist ranks the costliest gaps first and names them specifically", () 
     checklist.map((action) => action.code),
     ["DOC_EXPIRING_Trade License", "PRODUCTS_MISSING_IMAGES", "METRIC_acceptRate"],
   );
-  assert.match(checklist[0].message, /Trade License expires in 5 day/);
-  assert.match(checklist[1].message, /3 product/);
-  assert.match(checklist[2].message, /Accept rate is 70%/);
+  assert.match(checklist[0].message.en, /Trade License expires in 5 day/);
+  assert.match(checklist[1].message.en, /3 product/);
+  assert.match(checklist[2].message.en, /Accept rate is 70%/);
+  // Every message is i18n-ready: the Bangla copy differs from the English.
+  for (const action of checklist) {
+    assert.ok(action.message.bn.length > 0, `${action.code} has a Bangla message`);
+    assert.notEqual(action.message.bn, action.message.en);
+  }
 });
 
 test("checklist quantifies how many products still need to be completed", () => {
@@ -255,8 +279,8 @@ test("checklist quantifies how many products still need to be completed", () => 
   );
   assert.equal(checklist.length, 1);
   assert.equal(checklist[0].code, "METRIC_qualifiedProductCount");
-  assert.match(checklist[0].message, /4 of 10 products/);
-  assert.match(checklist[0].message, /finish 6 more/);
+  assert.match(checklist[0].message.en, /4 of 10 products/);
+  assert.match(checklist[0].message.en, /finish 6 more/);
 });
 
 test("checklist surfaces KYC risk above every other action", () => {
@@ -314,4 +338,107 @@ test("invalid config entries fall back to the defaults", () => {
   assert.deepEqual(config.gradeBands, DEFAULT_SCORE_CONFIG.gradeBands);
   assert.equal(config.notEnoughDataCoveragePct, DEFAULT_SCORE_CONFIG.notEnoughDataCoveragePct);
   assert.equal(resolveScoreConfig(null), DEFAULT_SCORE_CONFIG);
+});
+
+test("validateScoreConfig accepts the shipped default config", () => {
+  const result = validateScoreConfig(DEFAULT_SCORE_CONFIG);
+  assert.equal(result.valid, true);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.config?.version, DEFAULT_SCORE_CONFIG.version);
+});
+
+test("validateScoreConfig rejects group weights that do not sum to 100", () => {
+  const result = validateScoreConfig({
+    ...DEFAULT_SCORE_CONFIG,
+    groups: DEFAULT_SCORE_CONFIG.groups.map((group, index) =>
+      index === 0 ? { ...group, weight: 25 } : group,
+    ),
+  });
+  assert.equal(result.valid, false);
+  assert.ok(result.errors.some((error) => error.includes("group weights must sum to 100")));
+});
+
+test("validateScoreConfig rejects metric weights that do not sum to 100", () => {
+  const result = validateScoreConfig({
+    ...DEFAULT_SCORE_CONFIG,
+    groups: [
+      {
+        key: "order",
+        label: "Order",
+        weight: 100,
+        metrics: [
+          { key: "acceptRate", weight: 60, scale: "linear", at100: 95, at0: 70 },
+          { key: "onTimeDispatchRate", weight: 30, scale: "linear", at100: 95, at0: 70 },
+        ],
+      },
+    ],
+  });
+  assert.equal(result.valid, false);
+  assert.ok(result.errors.some((error) => error.includes("metric weights must sum to 100")));
+});
+
+test("validateScoreConfig rejects equal or missing linear thresholds", () => {
+  const equal = validateScoreConfig({
+    ...DEFAULT_SCORE_CONFIG,
+    groups: [
+      {
+        key: "order",
+        label: "Order",
+        weight: 100,
+        metrics: [{ key: "acceptRate", weight: 100, scale: "linear", at100: 95, at0: 95 }],
+      },
+    ],
+  });
+  assert.equal(equal.valid, false);
+  assert.ok(equal.errors.some((error) => error.includes("at100 and at0 must differ")));
+
+  const missing = validateScoreConfig({
+    ...DEFAULT_SCORE_CONFIG,
+    groups: [
+      {
+        key: "order",
+        label: "Order",
+        weight: 100,
+        metrics: [{ key: "acceptRate", weight: 100, scale: "linear", at100: 95 }],
+      },
+    ],
+  });
+  assert.equal(missing.valid, false);
+  assert.ok(missing.errors.some((error) => error.includes("needs numeric at100 and at0")));
+});
+
+test("validateScoreConfig rejects unknown metrics, duplicate keys and non-descending bands", () => {
+  const unknownMetric = validateScoreConfig({
+    ...DEFAULT_SCORE_CONFIG,
+    groups: [
+      {
+        key: "order",
+        label: "Order",
+        weight: 100,
+        metrics: [
+          { key: "acceptRate", weight: 50, scale: "linear", at100: 95, at0: 70 },
+          { key: "acceptRate", weight: 50, scale: "linear", at100: 95, at0: 70 },
+        ],
+      },
+    ],
+  });
+  assert.equal(unknownMetric.valid, false);
+  assert.ok(unknownMetric.errors.some((error) => error.includes("duplicate metric")));
+
+  const badBands = validateScoreConfig({
+    ...DEFAULT_SCORE_CONFIG,
+    gradeBands: [
+      { grade: "A", min: 50 },
+      { grade: "B", min: 85 },
+    ],
+  });
+  assert.equal(badBands.valid, false);
+  assert.ok(badBands.errors.some((error) => error.includes("descending")));
+  assert.ok(badBands.errors.some((error) => error.includes("starting at 0")));
+});
+
+test("validateScoreConfig requires a version", () => {
+  const result = validateScoreConfig({ ...DEFAULT_SCORE_CONFIG, version: "  " });
+  assert.equal(result.valid, false);
+  assert.ok(result.errors.some((error) => error.includes("version is required")));
 });

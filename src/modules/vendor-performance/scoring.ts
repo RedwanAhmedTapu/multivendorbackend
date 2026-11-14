@@ -21,6 +21,7 @@ export interface ScoreMetrics {
   medianAcceptMinutes: number | null;
   onTimeDispatchRate: number | null;
   vendorCancelRate: number | null;
+  vendorFaultCancelRate: number | null;
   qualifiedProductCount: number | null;
   avgCompletenessPct: number | null;
   revenueGrowthPct: number | null;
@@ -191,9 +192,15 @@ export interface ChecklistContext {
   kycStatus?: string | null;
 }
 
+/** Every checklist line carries both languages; the UI picks by locale. */
+export interface LocalizedText {
+  en: string;
+  bn: string;
+}
+
 export interface ChecklistAction {
   code: string;
-  message: string;
+  message: LocalizedText;
   /** Higher = more score lost to this gap; used only for ordering. */
   impact: number;
 }
@@ -201,41 +208,92 @@ export interface ChecklistAction {
 const pct = (value: number) => `${round1(value)}%`;
 const number = (value: number) => String(round1(value));
 
-function metricActionMessage(rule: MetricRule, value: number, config: ScoreConfig): string {
+function metricActionMessage(
+  rule: MetricRule,
+  value: number,
+  config: ScoreConfig,
+): LocalizedText {
   switch (rule.key) {
     case "acceptRate":
-      return `Accept rate is ${pct(value)} — accept orders promptly (target 95%+).`;
+      return {
+        en: `Accept rate is ${pct(value)} — accept orders promptly (target 95%+).`,
+        bn: `Accept rate ${pct(value)} — অর্ডার দ্রুত accept করুন (লক্ষ্য 95%+)।`,
+      };
     case "medianAcceptMinutes":
-      return `Median accept time is ${number(value)} min — respond faster (target ≤30 min).`;
+      return {
+        en: `Median accept time is ${number(value)} min — respond faster (target ≤30 min).`,
+        bn: `Median accept time ${number(value)} মিনিট — দ্রুত respond করুন (লক্ষ্য ≤30 মিনিট)।`,
+      };
     case "onTimeDispatchRate":
-      return `Only ${pct(value)} of orders are dispatched on time (target 95%+).`;
+      return {
+        en: `Only ${pct(value)} of orders are dispatched on time (target 95%+).`,
+        bn: `শুধু ${pct(value)} অর্ডার সময়মতো dispatch হয়েছে (লক্ষ্য 95%+)।`,
+      };
     case "vendorCancelRate":
-      return `${pct(value)} of orders were cancelled by you (target ≤1%).`;
+      return {
+        en: `${pct(value)} of orders were cancelled by you (target ≤1%).`,
+        bn: `${pct(value)} অর্ডার আপনি cancel করেছেন (লক্ষ্য ≤1%)।`,
+      };
+    case "vendorFaultCancelRate":
+      return {
+        en: `${pct(value)} of orders were cancelled because of the vendor (stock/vendor unable; target ≤1%).`,
+        bn: `${pct(value)} অর্ডার vendor-এর কারণে cancel হয়েছে (stock/vendor unable; লক্ষ্য ≤1%)।`,
+      };
     case "qualifiedProductCount": {
       const target = rule.target ?? config.catalogFlagMinProducts;
       const missing = Math.max(0, Math.ceil(target) - Math.floor(value));
-      return `Only ${Math.floor(value)} of ${Math.ceil(target)} products are fully complete — finish ${missing} more.`;
+      return {
+        en: `Only ${Math.floor(value)} of ${Math.ceil(target)} products are fully complete — finish ${missing} more.`,
+        bn: `${Math.floor(value)}/${Math.ceil(target)}টি product সম্পূর্ণ — আরও ${missing}টি সম্পূর্ণ করুন।`,
+      };
     }
     case "avgCompletenessPct":
-      return `Product completeness averages ${pct(value)} (aim for 100%).`;
+      return {
+        en: `Product completeness averages ${pct(value)} (aim for 100%).`,
+        bn: `Product completeness গড়ে ${pct(value)} (লক্ষ্য 100%)।`,
+      };
     case "avgRating":
-      return `Average rating is ${number(value)} (target 4.5+).`;
+      return {
+        en: `Average rating is ${number(value)} (target 4.5+).`,
+        bn: `গড় রেটিং ${number(value)} (লক্ষ্য 4.5+)।`,
+      };
     case "returnRate":
-      return `Return rate is ${pct(value)} (target ≤3%).`;
+      return {
+        en: `Return rate is ${pct(value)} (target ≤3%).`,
+        bn: `Return rate ${pct(value)} (লক্ষ্য ≤3%)।`,
+      };
     case "refundRate":
-      return `Refund rate is ${pct(value)} (target ≤3%).`;
+      return {
+        en: `Refund rate is ${pct(value)} (target ≤3%).`,
+        bn: `Refund rate ${pct(value)} (লক্ষ্য ≤3%)।`,
+      };
     case "revenueGrowthPct": {
       const signed = value > 0 ? `+${number(value)}` : number(value);
-      return `Revenue is ${signed}% versus the previous period (target +10%).`;
+      return {
+        en: `Revenue is ${signed}% versus the previous period (target +10%).`,
+        bn: `আগের সময়ের তুলনায় revenue ${signed}% (লক্ষ্য +10%)।`,
+      };
     }
     case "repeatBuyerRate":
-      return `${pct(value)} of buyers ordered again (target 20%+).`;
+      return {
+        en: `${pct(value)} of buyers ordered again (target 20%+).`,
+        bn: `${pct(value)} buyer আবার কিনেছেন (লক্ষ্য 20%+)।`,
+      };
     case "kycValidWeightPct":
-      return `Only ${pct(value)} of required KYC document weight is valid.`;
+      return {
+        en: `Only ${pct(value)} of required KYC document weight is valid.`,
+        bn: `প্রয়োজনীয় KYC document weight-এর মাত্র ${pct(value)}% valid।`,
+      };
     case "activeDays30":
-      return `You were active on ${Math.round(value)} of the last 30 days (target 20+).`;
+      return {
+        en: `You were active on ${Math.round(value)} of the last 30 days (target 20+).`,
+        bn: `গত 30 দিনে ${Math.round(value)} দিন active ছিলেন (লক্ষ্য 20+)।`,
+      };
     case "lastLoginDays":
-      return `Last login was ${number(value)} days ago (target ≤2 days).`;
+      return {
+        en: `Last login was ${number(value)} days ago (target ≤2 days).`,
+        bn: `শেষ login ${number(value)} দিন আগে (লক্ষ্য ≤2 দিন)।`,
+      };
   }
 }
 
@@ -252,7 +310,7 @@ export function buildImprovementChecklist(
 ): ChecklistAction[] {
   const candidates: (ChecklistAction & { order: number })[] = [];
   let order = 0;
-  const push = (code: string, message: string, impact: number) => {
+  const push = (code: string, message: LocalizedText, impact: number) => {
     if (impact > 0) candidates.push({ code, message, impact, order: order++ });
   };
 
@@ -272,7 +330,10 @@ export function buildImprovementChecklist(
   if (missingImages > 0) {
     push(
       "PRODUCTS_MISSING_IMAGES",
-      `${missingImages} product(s) do not have enough images — add photos to reach the minimum.`,
+      {
+        en: `${missingImages} product(s) do not have enough images — add photos to reach the minimum.`,
+        bn: `${missingImages}টি product-এ পর্যাপ্ত ছবি নেই — minimum পর্যন্ত ছবি যোগ করুন।`,
+      },
       30 + missingImages * 2,
     );
   }
@@ -281,7 +342,10 @@ export function buildImprovementChecklist(
   if (missingDescription > 0) {
     push(
       "PRODUCTS_MISSING_DESCRIPTION",
-      `${missingDescription} product(s) need a longer description.`,
+      {
+        en: `${missingDescription} product(s) need a longer description.`,
+        bn: `${missingDescription}টি product-এর description আরও বিস্তারিত করুন।`,
+      },
       25 + missingDescription * 2,
     );
   }
@@ -289,13 +353,23 @@ export function buildImprovementChecklist(
   for (const doc of checklist.expiringDocuments ?? []) {
     const days = Math.max(0, Math.round(doc.daysLeft));
     const impact = days <= 7 ? 60 : days <= 15 ? 40 : 20;
-    push(`DOC_EXPIRING_${doc.label}`, `${doc.label} expires in ${days} day(s) — upload a renewed copy.`, impact);
+    push(
+      `DOC_EXPIRING_${doc.label}`,
+      {
+        en: `${doc.label} expires in ${days} day(s) — upload a renewed copy.`,
+        bn: `${doc.label} ${days} দিনে expire হবে — নতুন copy upload করুন।`,
+      },
+      impact,
+    );
   }
 
   if ((metrics.qualifiedProductCount ?? 0) === 0) {
     push(
       "NO_PRODUCTS",
-      `No approved products yet — publish at least ${config.catalogFlagMinProducts} complete products.`,
+      {
+        en: `No approved products yet — publish at least ${config.catalogFlagMinProducts} complete products.`,
+        bn: `এখনো approved product নেই — অন্তত ${config.catalogFlagMinProducts}টি সম্পূর্ণ product publish করুন।`,
+      },
       50,
     );
   }
@@ -303,15 +377,28 @@ export function buildImprovementChecklist(
   if (context.kycExpiredPastGrace) {
     push(
       "KYC_EXPIRED",
-      "A required KYC document is past its expiry — listings stay paused until it is renewed.",
+      {
+        en: "A required KYC document is past its expiry — listings stay paused until it is renewed.",
+        bn: "প্রয়োজনীয় KYC document-এর মেয়াদ ও grace শেষ — renew না হওয়া পর্যন্ত listing paused থাকবে।",
+      },
       100,
     );
   } else if (checklist.kycStatus === "MISSING") {
-    push("KYC_MISSING", "Required KYC documents are missing — upload them to stay verified.", 80);
+    push(
+      "KYC_MISSING",
+      {
+        en: "Required KYC documents are missing — upload them to stay verified.",
+        bn: "প্রয়োজনীয় KYC document নেই — verified থাকতে upload করুন।",
+      },
+      80,
+    );
   } else if (checklist.kycStatus === "EXPIRY_UNKNOWN") {
     push(
       "KYC_EXPIRY_UNKNOWN",
-      "A required document has no expiry date on file — ask the admin to record it.",
+      {
+        en: "A required document has no expiry date on file — ask the admin to record it.",
+        bn: "একটি প্রয়োজনীয় document-এর expiry তারিখ নেই — admin-কে জানান।",
+      },
       45,
     );
   }

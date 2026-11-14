@@ -28,7 +28,7 @@ export interface RawVendorMetrics {
   acceptMinutes: number[];
   /** Only rows with both shippedAt and promisedDispatchAt. */
   dispatch: { shippedAt: Date; promisedAt: Date }[];
-  vendorCancelled: number;
+  vendorFaultCancelled: number;
   returnCount: number;
   delivered: number;
   refundCount: number;
@@ -54,6 +54,7 @@ export interface SnapshotMetrics {
   onTimeDispatchRate: number | null;
   avgDispatchDelayHours: number | null;
   vendorCancelRate: number | null;
+  vendorFaultCancelRate: number | null;
   qualifiedProductCount: number | null;
   avgCompletenessPct: number | null;
   grossRevenue: number | null;
@@ -96,8 +97,13 @@ export function assembleSnapshotMetrics(
     min,
   );
 
-  const vendorCancelRate = nullIfBelowSample(
-    ratePct(raw.vendorCancelled, raw.received),
+  // No vendor-initiated cancel endpoint exists yet, so cancelledByType !==
+  // "VENDOR" is never written. Keep the rate NULL instead of reporting 0%.
+  const vendorCancelRate: number | null = null;
+  // Admin cancellations categorised VENDOR_UNABLE / OUT_OF_STOCK are the only
+  // vendor-fault signal available today.
+  const vendorFaultCancelRate = nullIfBelowSample(
+    ratePct(raw.vendorFaultCancelled, raw.received),
     raw.received,
     min,
   );
@@ -146,6 +152,7 @@ export function assembleSnapshotMetrics(
     onTimeDispatchRate,
     avgDispatchDelayHours,
     vendorCancelRate,
+    vendorFaultCancelRate,
     qualifiedProductCount,
     avgCompletenessPct,
     grossRevenue,
@@ -166,6 +173,7 @@ export function assembleSnapshotMetrics(
       acceptMinutes: raw.acceptMinutes.length,
       dispatchComparable: raw.dispatch.length,
       delivered: raw.delivered,
+      vendorFaultCancels: raw.vendorFaultCancelled,
       returns: raw.returnCount,
       refunds: raw.refundCount,
       products: raw.products.length,

@@ -28,7 +28,7 @@ const emptyRaw: RawVendorMetrics = {
   cancelledBeforeAccept: 0,
   acceptMinutes: [],
   dispatch: [],
-  vendorCancelled: 0,
+  vendorFaultCancelled: 0,
   returnCount: 0,
   delivered: 0,
   refundCount: 0,
@@ -58,7 +58,7 @@ function richRaw(): RawVendorMetrics {
     cancelledBeforeAccept: 2,
     acceptMinutes: [10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
     dispatch,
-    vendorCancelled: 1,
+    vendorFaultCancelled: 1,
     returnCount: 1,
     delivered: 12,
     refundCount: 2,
@@ -97,6 +97,7 @@ test("no data: orderCount is the only non-null metric", () => {
     "onTimeDispatchRate",
     "avgDispatchDelayHours",
     "vendorCancelRate",
+    "vendorFaultCancelRate",
     "qualifiedProductCount",
     "avgCompletenessPct",
     "grossRevenue",
@@ -119,7 +120,10 @@ test("full sample: every metric is computed", () => {
   assert.equal(row.medianAcceptMinutes, 14.5);
   assert.equal(row.onTimeDispatchRate, 90); // 9 of 10 on time
   assert.equal(row.avgDispatchDelayHours, 2.4);
-  assert.equal(row.vendorCancelRate, (1 / 12) * 100);
+  // No vendor-initiated cancel endpoint exists, so this stays NULL even with
+  // a full sample — the admin-category metric below is the only real signal.
+  assert.equal(row.vendorCancelRate, null);
+  assert.equal(row.vendorFaultCancelRate, (1 / 12) * 100);
   assert.equal(row.returnRate, (1 / 12) * 100);
   assert.equal(row.refundRate, (2 / 12) * 100);
   assert.equal(row.repeatBuyerRate, (1 / 11) * 100); // u1 ordered twice
@@ -160,6 +164,7 @@ test("below the minimum sample every sample-based metric is null", () => {
   assert.equal(row.onTimeDispatchRate, null);
   assert.equal(row.avgDispatchDelayHours, null);
   assert.equal(row.vendorCancelRate, null);
+  assert.equal(row.vendorFaultCancelRate, null);
   assert.equal(row.returnRate, null);
   assert.equal(row.refundRate, null);
   assert.equal(row.repeatBuyerRate, null);
@@ -184,4 +189,29 @@ test("gross revenue is null with nothing delivered but zero is real otherwise", 
     config,
   );
   assert.equal(zeroValueDelivered.grossRevenue, 0);
+});
+
+test("vendorCancelRate is null for a vendor with no vendor-cancel path", () => {
+  // cancelledByType = "VENDOR" is never written today; a full sample must not
+  // turn that absence into a fabricated 0%.
+  const row = assembleSnapshotMetrics(
+    { ...richRaw(), vendorFaultCancelled: 1, received: 40 },
+    config,
+  );
+  assert.equal(row.vendorCancelRate, null);
+});
+
+test("vendorFaultCancelRate is a real 0% when the sample is met", () => {
+  const row = assembleSnapshotMetrics({ ...richRaw(), vendorFaultCancelled: 0 }, config);
+  assert.equal(row.orderCount >= config.minOrderSample, true);
+  assert.equal(row.vendorFaultCancelRate, 0);
+});
+
+test("vendorFaultCancelRate is null while the sample is short", () => {
+  const row = assembleSnapshotMetrics(
+    { ...richRaw(), received: 5, vendorFaultCancelled: 2 },
+    config,
+  );
+  assert.equal(row.vendorFaultCancelRate, null);
+  assert.equal(row.sampleSizes.vendorFaultCancels, 2);
 });

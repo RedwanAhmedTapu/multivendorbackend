@@ -754,6 +754,10 @@ model VendorPerformanceSnapshot {
   onTimeDispatchRate      Float?
   avgDispatchDelayHours   Float?
   vendorCancelRate        Float?
+  /// Phase 3.5: admin cancellations categorised VENDOR_UNABLE / OUT_OF_STOCK.
+  /// Null below the minimum sample; vendorCancelRate stays NULL until a
+  /// vendor-initiated cancel endpoint exists.
+  vendorFaultCancelRate   Float?
   qualifiedProductCount   Int?
   avgCompletenessPct      Float?
   /// Sum of VendorOrder.subtotal over DELIVERED rows. Gross, pre-commission,

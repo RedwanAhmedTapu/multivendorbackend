@@ -51,6 +51,7 @@ export function snapshotToView(row: Record<string, any>) {
       flags: row.flags ?? null,
     },
     sampleSizes: row.sampleSizes ?? null,
+    checklist: row.checklist ?? null,
   };
 }
 

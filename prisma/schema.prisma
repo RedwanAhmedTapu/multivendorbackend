@@ -744,7 +744,7 @@ model VendorPerformanceSnapshot {
   /// Asia/Dhaka calendar day this snapshot describes (start of day, UTC).
   day         DateTime @db.Date
   periodDays  Int      @default(30)
-  /// Score config version used for the score columns (null until Phase 3).
+  /// `<metrics version>+<score version>` that produced this row (Phase 3).
   configVersion String?
 
   // ── 30-day metrics (all from VendorOrder / its children) ──────────────────
@@ -778,6 +778,8 @@ model VendorPerformanceSnapshot {
   coveragePct  Float?
   groupScores  Json?
   flags        Json?
+  /// Phase 3: top improvement actions generated with the score.
+  checklist    Json?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -801,6 +803,23 @@ model VendorKycNotice {
 
   @@unique([documentId, window])
   @@map("vendor_kyc_notices")
+}
+
+/// Phase 3: versioned scoring configuration. `config` is the full ScoreConfig
+/// JSON (weights, thresholds, grade bands). At most one row may have
+/// isActive = true (partial unique index in the Phase 3 migration); the score
+/// service falls back to the code defaults when no row is active.
+model VendorPerformanceConfig {
+  id        String   @id @default(cuid())
+  version   String   @unique
+  isActive  Boolean  @default(false)
+  config    Json
+  note      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([isActive])
+  @@map("vendor_performance_config")
 }
 
 model VendorMessagingSetting {

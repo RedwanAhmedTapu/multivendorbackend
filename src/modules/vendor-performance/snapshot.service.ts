@@ -8,14 +8,30 @@
 // score on the product row, so the Phase 3 checklist can name weak products.
 
 import { prisma } from "../../config/prisma.ts";
+import {
+  documentRequiresExpiry,
+  vendorDocumentTypeConfig,
+} from "../../constants/vendor-documents.ts";
 import { productCompleteness, type ProductQualityInput } from "./catalog-quality.ts";
-import { kycStatus, kycValidWeightPct, type KycConfig } from "./kyc.ts";
+import {
+  daysUntilExpiry,
+  kycStatus,
+  kycValidWeightPct,
+  shouldRestrictKyc,
+  type KycConfig,
+} from "./kyc.ts";
 import { addDays, dhakaDayKey, periodWindow } from "./metrics.ts";
 import {
   DEFAULT_PERFORMANCE_CONFIG,
   PERFORMANCE_CONFIG_VERSION,
   type VendorPerformanceConfig,
 } from "./performance.config.ts";
+import {
+  DEFAULT_SCORE_CONFIG,
+  loadActiveScoreConfig,
+  type ScoreConfig,
+} from "./scoring.config.ts";
+import { buildImprovementChecklist, computeVendorScore, type ChecklistContext } from "./scoring.ts";
 import { assembleSnapshotMetrics, type RawVendorMetrics } from "./snapshot.ts";
 
 export interface SnapshotLogger {
@@ -39,6 +55,17 @@ interface VendorRow {
   vatRegistered: boolean;
 }
 
+/** Facts the score and the checklist need that are not snapshot columns. */
+interface SnapshotExtras {
+  kycExpiredPastGrace: boolean;
+  checklist: ChecklistContext;
+}
+
+interface CollectedSnapshot {
+  raw: RawVendorMetrics;
+  extras: SnapshotExtras;
+}
+
 const inPeriod = (start: Date, end: Date) => ({ gte: start, lt: end });
 
 export function createSnapshotService(deps: SnapshotServiceDeps = {}) {
@@ -50,7 +77,7 @@ export function createSnapshotService(deps: SnapshotServiceDeps = {}) {
     noticeWindows: config.expiryNoticeWindows,
   };
 
-  async function collect(vendor: VendorRow, now: Date): Promise<RawVendorMetrics> {
+  async function collect(vendor: VendorRow, now: Date): Promise<CollectedSnapshot> {
     const window = periodWindow(now, config.periodDays);
     const current = inPeriod(window.start, window.end);
     const previous = inPeriod(window.previousStart, window.previousEnd);
@@ -205,67 +232,128 @@ export function createSnapshotService(deps: SnapshotServiceDeps = {}) {
       vatRegistered: vendor.vatRegistered,
     };
 
+    const expiringSoonDays = Math.max(...config.expiryNoticeWindows, 0);
+    const seenDocumentLabels = new Set<string>();
+    const expiringDocuments = documents
+      .filter(
+        (doc: { type: string; status: string; expiresAt: Date | null }) =>
+          documentRequiresExpiry(doc.type) &&
+          doc.expiresAt instanceof Date &&
+          (doc.status === "APPROVED" || doc.status === "EXPIRY_UNKNOWN"),
+      )
+      .map((doc: { type: string; expiresAt: Date }) => ({
+        label: vendorDocumentTypeConfig(doc.type)?.label ?? doc.type,
+        daysLeft: daysUntilExpiry(doc.expiresAt, now),
+      }))
+      .filter((doc: { daysLeft: number }) => doc.daysLeft >= 0 && doc.daysLeft <= expiringSoonDays)
+      .sort((a: { daysLeft: number }, b: { daysLeft: number }) => a.daysLeft - b.daysLeft)
+      .filter((doc: { label: string }) => {
+        if (seenDocumentLabels.has(doc.label)) return false;
+        seenDocumentLabels.add(doc.label);
+        return true;
+      });
+
     return {
-      received,
-      accepted,
-      cancelledBeforeAccept,
-      acceptMinutes: acceptRows.map(
-        (row: { createdAt: Date; acceptedAt: Date }) =>
-          (row.acceptedAt.getTime() - row.createdAt.getTime()) / 60000,
-      ),
-      dispatch: dispatchRows.map(
-        (row: { shippedAt: Date; promisedDispatchAt: Date }) => ({
-          shippedAt: row.shippedAt,
-          promisedAt: row.promisedDispatchAt,
-        }),
-      ),
-      vendorCancelled,
-      returnCount: returnRows.filter(
-        (row: { refund: { status: string } | null }) =>
-          !row.refund || !["REJECTED", "FAILED"].includes(row.refund.status),
-      ).length,
-      delivered: deliveredCount,
-      refundCount,
-      products: productInputs,
-      grossRevenue: grossAgg?._sum?.subtotal != null ? Number(grossAgg._sum.subtotal) : null,
-      previousGrossRevenue:
-        previousGrossAgg?._sum?.subtotal != null ? Number(previousGrossAgg._sum.subtotal) : null,
-      previousDelivered,
-      orderBuyerIds: buyerRows
-        .map((row: { order: { userId: string } | null }) => row.order?.userId)
-        .filter((id: string | undefined): id is string => Boolean(id)),
-      ratings: reviewRows.map((row: { rating: number }) => row.rating),
-      kycValidWeightPct: kycValidWeightPct(documents, ctx, now, kycConfig),
-      kycStatus: kycStatus(documents, ctx, now, kycConfig),
-      lastLoginAt,
-      loginDayKeys,
+      raw: {
+        received,
+        accepted,
+        cancelledBeforeAccept,
+        acceptMinutes: acceptRows.map(
+          (row: { createdAt: Date; acceptedAt: Date }) =>
+            (row.acceptedAt.getTime() - row.createdAt.getTime()) / 60000,
+        ),
+        dispatch: dispatchRows.map(
+          (row: { shippedAt: Date; promisedDispatchAt: Date }) => ({
+            shippedAt: row.shippedAt,
+            promisedAt: row.promisedDispatchAt,
+          }),
+        ),
+        vendorCancelled,
+        returnCount: returnRows.filter(
+          (row: { refund: { status: string } | null }) =>
+            !row.refund || !["REJECTED", "FAILED"].includes(row.refund.status),
+        ).length,
+        delivered: deliveredCount,
+        refundCount,
+        products: productInputs,
+        grossRevenue: grossAgg?._sum?.subtotal != null ? Number(grossAgg._sum.subtotal) : null,
+        previousGrossRevenue:
+          previousGrossAgg?._sum?.subtotal != null ? Number(previousGrossAgg._sum.subtotal) : null,
+        previousDelivered,
+        orderBuyerIds: buyerRows
+          .map((row: { order: { userId: string } | null }) => row.order?.userId)
+          .filter((id: string | undefined): id is string => Boolean(id)),
+        ratings: reviewRows.map((row: { rating: number }) => row.rating),
+        kycValidWeightPct: kycValidWeightPct(documents, ctx, now, kycConfig),
+        kycStatus: kycStatus(documents, ctx, now, kycConfig),
+        lastLoginAt,
+        loginDayKeys,
+      },
+      extras: {
+        kycExpiredPastGrace: shouldRestrictKyc(documents, ctx, now, kycConfig),
+        checklist: {
+          productsMissingImages: productInputs.filter(
+            (product) => product.imageCount < config.productMinImages,
+          ).length,
+          productsMissingDescription: productInputs.filter(
+            (product) =>
+              (product.description?.trim().length ?? 0) < config.productMinDescriptionChars,
+          ).length,
+          expiringDocuments,
+          kycStatus: kycStatus(documents, ctx, now, kycConfig),
+        },
+      },
     };
   }
 
-  async function snapshotVendor(vendor: VendorRow, now: Date) {
+  async function snapshotVendor(
+    vendor: VendorRow,
+    now: Date,
+    scoreConfig: ScoreConfig = DEFAULT_SCORE_CONFIG,
+  ) {
     const window = periodWindow(now, config.periodDays);
-    const raw = await collect(vendor, now);
+    const { raw, extras } = await collect(vendor, now);
     const metrics = assembleSnapshotMetrics(raw, config);
     const day = window.dayDate;
+
+    const scoreContext = {
+      evaluatedAt: now,
+      minimumOrderSample: config.minOrderSample,
+      kycExpiredPastGrace: extras.kycExpiredPastGrace,
+    };
+    const score = computeVendorScore(metrics, scoreContext, scoreConfig);
+    const checklist = buildImprovementChecklist(
+      metrics,
+      scoreContext,
+      extras.checklist,
+      scoreConfig,
+    );
+
+    const fields = {
+      periodDays: config.periodDays,
+      configVersion: `${PERFORMANCE_CONFIG_VERSION}+${scoreConfig.version}`,
+      ...metrics,
+      overallScore: score.overallScore,
+      grade: score.grade,
+      coveragePct: score.coveragePct,
+      groupScores: score.groupScores,
+      flags: score.flags,
+      checklist,
+    };
 
     await db.vendorPerformanceSnapshot.upsert({
       where: { vendorId_day: { vendorId: vendor.id, day } },
       create: {
         vendorId: vendor.id,
         day,
-        periodDays: config.periodDays,
-        configVersion: PERFORMANCE_CONFIG_VERSION,
-        ...metrics,
+        ...fields,
       },
-      update: {
-        periodDays: config.periodDays,
-        configVersion: PERFORMANCE_CONFIG_VERSION,
-        ...metrics,
-      },
+      update: fields,
     });
   }
 
   async function run(now: Date = new Date()) {
+    const scoreConfig = await loadActiveScoreConfig(db);
     let cursor: string | undefined;
     let processed = 0;
     let failed = 0;
@@ -281,7 +369,7 @@ export function createSnapshotService(deps: SnapshotServiceDeps = {}) {
 
       for (const vendor of vendors) {
         try {
-          await snapshotVendor(vendor, now);
+          await snapshotVendor(vendor, now, scoreConfig);
           processed += 1;
         } catch (err) {
           failed += 1;

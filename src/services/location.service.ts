@@ -458,13 +458,15 @@ export const LocationService = {
    * Search locations by name
    */
   async search(query: string, level?: LocationLevel) {
-    const where: any = {
-      OR: [
+    const where: any = {};
+
+    if (query && query.trim()) {
+      where.OR = [
         { name: { contains: query, mode: 'insensitive' } },
         { name_local: { contains: query, mode: 'insensitive' } },
         { external_code: { contains: query, mode: 'insensitive' } },
-      ],
-    };
+      ];
+    }
 
     if (level) {
       where.level = level;

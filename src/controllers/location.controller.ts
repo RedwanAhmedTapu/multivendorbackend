@@ -301,15 +301,10 @@ export const LocationController = {
     try {
       const { q, level } = req.query;
 
-      if (!q || typeof q !== "string") {
-        return res.status(400).json({
-          success: false,
-          message: "Search query is required",
-        });
-      }
-
+      // Empty/missing q lists everything (optionally filtered by level) so the
+      // admin list view can use this one endpoint for both browse and search.
       const locations = await LocationService.search(
-        q,
+        typeof q === "string" ? q : "",
         level as any
       );
 

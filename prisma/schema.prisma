@@ -72,6 +72,9 @@ model User {
   vouchersAsCustomer       Voucher[]                 @relation("VoucherCustomer")
   walletTransactions       WalletTransaction[]
   webauthnCredentials      WebAuthnCredential[]
+  mfa                      UserMfa?
+  mfaRecoveryCodes         MfaRecoveryCode[]
+  authSessions             AuthSession[]
   wishlists                wishlists?
   promotionRedemptions PromotionRedemption[]
 
@@ -132,6 +135,62 @@ model WebAuthnChallenge {
 
   @@index([expiresAt])
   @@map("webauthn_challenges")
+}
+
+/// TOTP enrollment state for a user. The raw secret is never stored —
+/// totpSecretEnc is an AES-256-GCM blob ("<iv>.<tag>.<ciphertext>", base64)
+/// produced by mfa-crypto.util.ts. PENDING = secret issued, not yet verified.
+model UserMfa {
+  id            String    @id @default(cuid())
+  userId        String    @unique
+  /// AES-256-GCM encrypted TOTP secret; never log or return to clients.
+  totpSecretEnc String
+  status        MfaStatus @default(PENDING)
+  enabledAt     DateTime?
+  lastUsedAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_mfa")
+}
+
+/// Single-use recovery codes for MFA. Only the SHA-256 hash is stored;
+/// the plaintext code is shown to the user exactly once at generation.
+model MfaRecoveryCode {
+  id        String    @id @default(cuid())
+  userId    String
+  /// SHA-256 hex of the recovery code; single use.
+  codeHash  String    @unique
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("mfa_recovery_codes")
+}
+
+/// Server-side refresh-token registry for user accounts (mirrors the proven
+/// AgentSession design). Enables refresh rotation, theft detection and
+/// session revocation. The raw refresh token is never stored.
+model AuthSession {
+  id               String    @id @default(cuid())
+  userId           String
+  /// SHA-256 of the refresh token; the raw token is never stored.
+  refreshTokenHash String    @unique
+  ip               String?
+  userAgent        String?
+  createdAt        DateTime  @default(now())
+  lastUsedAt       DateTime?
+  expiresAt        DateTime
+  revokedAt        DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@map("auth_sessions")
 }
 
 model Supplier {
@@ -668,17 +727,123 @@ model VendorOnboardingChecklist {
   @@map("vendor_onboarding_checklist")
 }
 
+/// Commission rates are stored in PERCENT units (0-100, 2dp) everywhere:
+/// config tables, API responses and the admin UI. Only the order-accounting
+/// resolver converts to a fraction (x / 100) at the calculation boundary.
+/// A partial unique index `(vendorId) WHERE categoryId IS NULL` (migration
+/// 20261113100000_commission_module) makes the vendor-wide row explicit;
+/// `@@unique([vendorId, categoryId])` alone cannot dedupe NULL category rows.
 model VendorCommission {
   id         String    @id @default(cuid())
   vendorId   String
   categoryId String?
   rate       Float
+  note       String?
+  source     String    @default("MANUAL")
   createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
   category   Category? @relation(fields: [categoryId], references: [id], onDelete: Cascade)
   vendor     Vendor    @relation(fields: [vendorId], references: [id], onDelete: Cascade)
 
   @@unique([vendorId, categoryId])
+  @@index([vendorId])
   @@map("vendor_commissions")
+}
+
+/// Append-only log of every commission rate change. Rows are never updated or
+/// deleted; the current rate stays in its own table. scope values:
+/// GLOBAL_DEFAULT | CATEGORY | VENDOR | VENDOR_CATEGORY | BADGE | BADGE_CATEGORY
+model CommissionRateHistory {
+  id         String   @id @default(cuid())
+  scope      String
+  targetId   String?
+  vendorId   String?
+  categoryId String?
+  badgeId    String?
+  oldRate    Decimal? @db.Decimal(6, 2)
+  newRate    Decimal? @db.Decimal(6, 2)
+  delta      Decimal? @db.Decimal(6, 2)
+  source     String   @default("MANUAL")
+  batchId    String?
+  note       String?
+  actorId    String?
+  createdAt  DateTime @default(now())
+
+  @@index([scope, createdAt])
+  @@index([vendorId, categoryId])
+  @@index([categoryId, createdAt])
+  @@index([badgeId])
+  @@index([batchId])
+  @@map("commission_rate_history")
+}
+
+/// Vendor-wide rate adjustment relative to the resolved global/badge rate.
+/// mode: DELTA_POINTS (-1.5 percentage points) | DELTA_PERCENT (-10% of base).
+/// Runtime-only: no per-category rows are materialised, so changing the global
+/// default keeps the relative adjustment correct.
+model VendorCommissionAdjustment {
+  id        String   @id @default(cuid())
+  vendorId  String   @unique
+  mode      String
+  value     Float
+  note      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("vendor_commission_adjustments")
+}
+
+model VendorBadge {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  priority  Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("vendor_badges")
+}
+
+model VendorBadgeAssignment {
+  id        String    @id @default(cuid())
+  vendorId  String
+  badgeId   String
+  mode      String    @default("MANUAL")
+  validFrom DateTime  @default(now())
+  validTo   DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@unique([vendorId])
+  @@index([badgeId])
+  @@map("vendor_badge_assignments")
+}
+
+model BadgeCommissionRule {
+  id         String   @id @default(cuid())
+  badgeId    String
+  mode       String   @default("MANUAL")
+  baseRate   Float
+  priority   Int      @default(0)
+  conditions Json?
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([badgeId])
+  @@map("badge_commission_rules")
+}
+
+model BadgeCategoryOverride {
+  id         String   @id @default(cuid())
+  ruleId     String
+  categoryId String
+  rate       Float
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([ruleId, categoryId])
+  @@map("badge_category_overrides")
 }
 
 model VendorPayout {
@@ -5652,6 +5817,13 @@ enum LoginMethod {
   PASSWORD
   SOCIAL
   WEBAUTHN
+  MFA
+}
+
+enum MfaStatus {
+  PENDING
+  ENABLED
+  DISABLED
 }
 
 enum WebAuthnChallengePurpose {
@@ -7776,6 +7948,8 @@ model Agent {
   level          AgentLevel?               @relation(fields: [levelId], references: [id], onDelete: Restrict)
   sessions       AgentSession[]
   passwordResets AgentPasswordReset[]
+  mfa            AgentMfa?
+  mfaRecoveryCodes AgentMfaRecoveryCode[]
   vendorLinks    AgentVendorLink[]
   overrides      AgentCommissionOverride[]
   commissions    AgentCommission[]
@@ -7823,6 +7997,39 @@ model AgentPasswordReset {
 
   @@index([agentId])
   @@map("agent_password_resets")
+}
+
+/// TOTP enrollment state for an agent (mirrors UserMfa). The raw secret is
+/// never stored — totpSecretEnc is an AES-256-GCM blob.
+model AgentMfa {
+  id            String    @id @default(cuid())
+  agentId       String    @unique
+  /// AES-256-GCM encrypted TOTP secret; never log or return to clients.
+  totpSecretEnc String
+  status        MfaStatus @default(PENDING)
+  enabledAt     DateTime?
+  lastUsedAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@map("agent_mfa")
+}
+
+/// Single-use recovery codes for agent MFA (mirrors MfaRecoveryCode).
+model AgentMfaRecoveryCode {
+  id        String    @id @default(cuid())
+  agentId   String
+  /// SHA-256 hex of the recovery code; single use.
+  codeHash  String    @unique
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([agentId])
+  @@map("agent_mfa_recovery_codes")
 }
 
 /// Which agent a vendor belongs to, with history. At most ONE open link per

@@ -224,6 +224,25 @@ export function createFakeBillingDb(seed: Partial<Record<string, Row[]>> = {}) {
         for (const k of Object.keys(_sum ?? {})) sum[k] = rows.length ? rows.reduce((s, r) => s.plus(new Decimal(String(r[k] ?? 0))), new Decimal(0)).toString() : null;
         return { _sum: sum };
       },
+      groupBy: async ({ by = [], where, _sum }: Row = {}) => {
+        const groups = new Map<string, Row>();
+        for (const row of find(where)) {
+          const key = (by as string[]).map((field) => String(norm(row[field]))).join("\u0000");
+          let group = groups.get(key);
+          if (!group) {
+            group = Object.fromEntries((by as string[]).map((field) => [field, row[field]]));
+            group._sum = {};
+            groups.set(key, group);
+          }
+          for (const field of Object.keys(_sum ?? {})) {
+            const current = group._sum[field];
+            group._sum[field] = current === undefined
+              ? String(row[field] ?? 0)
+              : new Decimal(String(current)).plus(String(row[field] ?? 0)).toString();
+          }
+        }
+        return [...groups.values()];
+      },
     };
   }
 

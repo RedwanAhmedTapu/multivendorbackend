@@ -2,9 +2,11 @@
 import type { Response } from "express";
 import { randomUUID } from "crypto";
 import * as webauthnService from "../services/webauthn.service.ts";
-import * as authService from "../services/auth.service.ts";
 import * as loginHistoryService from "../services/loginHistory.service.ts";
 import { saveChallenge, consumeChallenge } from "../utils/challengeStore.util.ts";
+import { getUserMfaRequirement } from "../mfa/mfa.service.ts";
+import { createChallenge } from "../mfa/mfa-challenge.service.ts";
+import { issueAuthSessionResponse } from "../utils/session-response.util.ts";
 import type { AuthRequest } from "../../../middlewares/auth.middleware.ts";
 import type { Request } from "express";
 
@@ -21,7 +23,7 @@ export const registerOptions = async (req: AuthRequest, res: Response) => {
     const options = await webauthnService.buildRegistrationOptions(userId);
 
     const challengeId = randomUUID();
-    saveChallenge(challengeId, options.challenge, userId);
+    await saveChallenge(challengeId, options.challenge, userId);
 
     res.json({ challengeId, options });
   } catch (err: any) {
@@ -39,7 +41,7 @@ export const registerVerify = async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ message: "challengeId and response are required" });
     }
 
-    const entry = consumeChallenge(challengeId);
+    const entry = await consumeChallenge(challengeId);
     if (!entry || entry.userId !== userId) {
       return res.status(400).json({ message: "Challenge expired or invalid, please try again" });
     }
@@ -77,7 +79,7 @@ export const loginOptions = async (req: Request, res: Response) => {
     const options = await webauthnService.buildAuthenticationOptions({ email, phone });
 
     const challengeId = randomUUID();
-    saveChallenge(challengeId, options.challenge);
+    await saveChallenge(challengeId, options.challenge);
 
     res.json({ challengeId, options });
   } catch (err: any) {
@@ -92,21 +94,29 @@ export const loginVerify = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "challengeId and response are required" });
     }
 
-    const entry = consumeChallenge(challengeId);
+    const entry = await consumeChallenge(challengeId);
     if (!entry) {
       return res.status(400).json({ message: "Challenge expired or invalid, please try again" });
     }
 
     const user = await webauthnService.completeAuthentication(response, entry.challenge);
 
-    const { accessToken, refreshToken } = authService.generateTokens(user);
-
-    res.cookie("refreshToken", refreshToken, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      maxAge: 24 * 60 * 60 * 1000,
-    });
+    // MFA (D3): passkey login follows the same challenge flow as password
+    // and social login — no tokens before the second factor succeeds.
+    const mfaRequirement = await getUserMfaRequirement(user);
+    if (mfaRequirement.required) {
+      const mfaChallengeId = await createChallenge({
+        kind: "user",
+        subjectId: user.id,
+        purpose: "login",
+        enrollmentRequired: mfaRequirement.enrollmentRequired,
+      });
+      return res.json({
+        mfaRequired: true,
+        challengeId: mfaChallengeId,
+        enrollmentRequired: mfaRequirement.enrollmentRequired,
+      });
+    }
 
     await loginHistoryService.recordLoginAttempt({
       req,
@@ -115,12 +125,7 @@ export const loginVerify = async (req: Request, res: Response) => {
       method: "WEBAUTHN",
     });
 
-    res.json({
-      message: "Login successful",
-      accessToken,
-      // SECURITY: never return the bcrypt password hash.
-      user: authService.toPublicUser(user),
-    });
+    return issueAuthSessionResponse(req, res, user);
   } catch (err: any) {
     await loginHistoryService.recordLoginAttempt({
       req,

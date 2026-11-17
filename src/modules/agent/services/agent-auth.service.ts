@@ -17,6 +17,16 @@ import { bdPhoneSchema } from "../validators/agent-primitives.ts";
 import { newOpaqueToken, randomCode, sha256, signAgentAccessToken } from "./agent-token.service.ts";
 import { registrationRequiresApproval } from "./agent-settings.service.ts";
 import { sendAgentPasswordResetEmail } from "./agent-mailer.ts";
+import {
+  getAgentMfaRequirement,
+  verifySecondFactor,
+} from "../../auth/mfa/mfa.service.ts";
+import {
+  createChallenge,
+  getChallenge,
+  consumeChallenge,
+  registerFailedAttempt,
+} from "../../auth/mfa/mfa-challenge.service.ts";
 
 const BCRYPT_ROUNDS = 12;
 /** A revoked refresh token presented within this window is treated as a
@@ -178,6 +188,58 @@ export async function loginAgent(input: { identifier: string; password: string }
   if (agent.status === "PENDING") throw new AgentError("Your agent account is waiting for admin approval", 403, "AGENT_PENDING");
   if (agent.status !== "ACTIVE") throw new AgentError("Your agent account is not active. Please contact support.", 403, "AGENT_INACTIVE");
 
+  // MFA (D5): an enrolled agent must complete the second factor via
+  // /api/agent/auth/mfa/verify before any tokens are issued.
+  const mfaRequirement = await getAgentMfaRequirement(agent.id);
+  if (mfaRequirement.required) {
+    const challengeId = await createChallenge({
+      kind: "agent",
+      subjectId: agent.id,
+      purpose: "login",
+      enrollmentRequired: false,
+    });
+    return { mfaRequired: true as const, challengeId };
+  }
+
+  const { refreshToken, session } = await newSession(agent.id, meta);
+  await agentDb.prisma.agent.update({ where: { id: agent.id }, data: { lastLoginAt: new Date() } });
+  const accessToken = signAgentAccessToken({ agentId: agent.id, sessionId: session.id, tokenVersion: agent.tokenVersion });
+  const profile = await getAgentMe(agent.id);
+  return { mfaRequired: false as const, accessToken, refreshToken, refreshExpiresAt: session.expiresAt, agent: profile };
+}
+
+/**
+ * Complete an MFA-gated agent login: verify the second factor against the
+ * Redis challenge, then issue the same session/tokens as a password login.
+ */
+export async function completeAgentMfaLogin(
+  input: { challengeId: string; code?: string; recoveryCode?: string },
+  meta: SessionMeta
+) {
+  const invalid = () => new AgentError("Invalid or expired challenge", 400, "MFA_CHALLENGE_INVALID");
+  const payload = await getChallenge(input.challengeId);
+  if (!payload || payload.kind !== "agent" || payload.purpose !== "login") throw invalid();
+
+  const agent = await agentDb.prisma.agent.findUnique({
+    where: { id: payload.subjectId },
+    select: { id: true, status: true, tokenVersion: true },
+  });
+  if (!agent || agent.status !== "ACTIVE") throw invalid();
+
+  const ok = await verifySecondFactor("agent", agent.id, {
+    code: input.code,
+    recoveryCode: input.recoveryCode,
+  });
+  if (!ok) {
+    const burned = await registerFailedAttempt(input.challengeId);
+    throw new AgentError(
+      burned ? "Too many attempts. Please sign in again." : "Invalid verification code",
+      401,
+      "MFA_VERIFY_FAILED"
+    );
+  }
+
+  await consumeChallenge(input.challengeId);
   const { refreshToken, session } = await newSession(agent.id, meta);
   await agentDb.prisma.agent.update({ where: { id: agent.id }, data: { lastLoginAt: new Date() } });
   const accessToken = signAgentAccessToken({ agentId: agent.id, sessionId: session.id, tokenVersion: agent.tokenVersion });

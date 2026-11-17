@@ -203,15 +203,87 @@ export function createPayoutService(deps: { db?: PayoutDb; txDb?: PayoutDb; post
     const now = clock();
     const day = q.date ? dateOf(q.date, "Date") : now;
     const policy = await getPolicy();
-    const payables = await db.vendorPayable.findMany({ where: { balance: { gt: 0 } }, select: { vendorId: true }, take: 5000 });
-    const vendors = await db.vendor.findMany({ where: { id: { in: payables.map((p: any) => p.vendorId) } }, select: { id: true, storeName: true } });
+    const payables = await db.vendorPayable.findMany({
+      where: { balance: { gt: 0 } },
+      select: { vendorId: true, balance: true, totalPaid: true, lastPayoutAt: true },
+      take: 5000,
+    });
+    const ids = payables.map((p: any) => p.vendorId);
+    if (!ids.length) {
+      return {
+        date: day.toISOString(),
+        policy,
+        totals: { vendors: 0, payableVendors: 0, balance: "0.00", available: "0.00", pendingInWindow: "0.00", inOpenBatches: "0.00", payableNow: "0.00" },
+        rows: [],
+      };
+    }
+
+    // Batched once per request: per-vendor resolution (rule, payable, account,
+    // ledger window, open items) used to cost five round trips per vendor.
+    const [vendors, rules, accounts, openGroups] = await Promise.all([
+      db.vendor.findMany({ where: { id: { in: ids } }, select: { id: true, storeName: true } }),
+      db.vendorPayoutRule.findMany({ where: { vendorId: { in: ids } } }),
+      db.chartOfAccount.findMany({
+        where: { entityType: "VENDOR", entityId: { in: ids }, name: "Receivable from Platform" },
+        select: { id: true, entityId: true },
+      }),
+      db.payoutBatchItem.groupBy({ by: ["vendorId"], where: { vendorId: { in: ids }, status: { in: OPEN_ITEM } }, _sum: { amount: true } }),
+    ]);
     const names = new Map(vendors.map((v: any) => [v.id, v.storeName]));
+    const ruleByVendor = new Map<string, any>(rules.map((r: any) => [r.vendorId, r]));
+    const accountByVendor = new Map<string, string>();
+    for (const account of accounts) if (!accountByVendor.has(account.entityId)) accountByVendor.set(account.entityId, account.id);
+    const openByVendor = new Map<string, Decimal>(openGroups.map((g: any) => [g.vendorId, dec(g._sum?.amount)]));
+
+    // Vendors usually share a hold window, so the ledger window is grouped by
+    // its start date — normally one aggregate for the whole page.
+    const ruleByVendorEffective = new Map<string, EffectiveRule>();
+    const sinceGroups = new Map<number, { since: Date; accountIds: string[] }>();
+    for (const vendorId of ids) {
+      const rule = effectiveRule(policy, ruleByVendor.get(vendorId) ?? null);
+      ruleByVendorEffective.set(vendorId, rule);
+      const accountId = accountByVendor.get(vendorId);
+      if (!accountId) continue;
+      const since = holdWindowStart(rule, now).getTime();
+      const group = sinceGroups.get(since) ?? { since: new Date(since), accountIds: [] };
+      group.accountIds.push(accountId);
+      sinceGroups.set(since, group);
+    }
+    const pendingByAccount = new Map<string, Decimal>();
+    await Promise.all(
+      [...sinceGroups.values()].map(async (group) => {
+        const sums = await db.ledgerEntry.groupBy({
+          by: ["accountId"],
+          where: { accountId: { in: group.accountIds }, entryDate: { gte: group.since } },
+          _sum: { debitAmount: true, creditAmount: true },
+        });
+        for (const row of sums) pendingByAccount.set(row.accountId, dec(row._sum?.debitAmount).minus(dec(row._sum?.creditAmount)));
+      }),
+    );
+
     const rows: (Awaited<ReturnType<typeof eligibilityFor>> & { storeName: string; dueOnDate: boolean })[] = [];
     for (const p of payables) {
-      const r = await eligibilityFor(p.vendorId, { policy, now });
-      const due = isPayoutDay(r.rule, day);
+      const rule = ruleByVendorEffective.get(p.vendorId)!;
+      const accountId = accountByVendor.get(p.vendorId);
+      const eligibility = computeEligibility({
+        balance: dec(p.balance),
+        recentNet: accountId ? (pendingByAccount.get(accountId) ?? dec(0)) : dec(0),
+        openItems: openByVendor.get(p.vendorId) ?? dec(0),
+        rule,
+        now,
+      });
+      const due = isPayoutDay(rule, day);
       if (q.onlyDue && !due) continue;
-      rows.push({ ...r, storeName: String(names.get(p.vendorId) ?? "—"), dueOnDate: due });
+      rows.push({
+        vendorId: p.vendorId,
+        rule,
+        eligibility,
+        nextPayoutDate: nextPayoutDate(rule, now).toISOString(),
+        totalPaid: dec(p.totalPaid).toFixed(2),
+        lastPayoutAt: p.lastPayoutAt ?? null,
+        storeName: String(names.get(p.vendorId) ?? "—"),
+        dueOnDate: due,
+      });
     }
     const sum = (k: "available" | "pendingInWindow" | "balance" | "inOpenBatches") => rows.reduce((s, r) => s.plus(r.eligibility[k]), dec(0)).toFixed(2);
     return {

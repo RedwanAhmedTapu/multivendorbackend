@@ -12,6 +12,16 @@ import type { AuthRequest } from "../../../middlewares/auth.middleware.ts";
 import { getHrCapabilities } from "../../../middlewares/permission.middleware.ts"; 
 import { UserRole } from "@prisma/client";
 import { attachVendorToAgentByCodeSafe, normalizeReferralCode } from "../../agent/services/agent-referral.service.ts";
+import { getUserMfaRequirement } from "../mfa/mfa.service.ts";
+import { createChallenge } from "../mfa/mfa-challenge.service.ts";
+import { issueAuthSessionResponse, sessionMetaFrom } from "../utils/session-response.util.ts";
+import {
+  rotateAuthSession,
+  revokeAuthSessionByToken,
+  registerSessionForToken,
+  revokeAllUserSessions,
+} from "../services/authSession.service.ts";
+import { verifySecondFactor } from "../mfa/mfa.service.ts";
 
 
 const REFRESH_TOKEN_SECRET = process.env.REFRESH_TOKEN_SECRET;
@@ -184,19 +194,29 @@ export const verifyOtp = async (req: Request, res: Response) => {
 };
 
 // ------------------- Login -------------------
-// ⚠️ Unchanged request/response contract — only login-history recording added.
+// MFA: after the password factor succeeds, an MFA-protected (or
+// policy-enforced) account receives a challenge instead of tokens. Tokens are
+// issued only by /api/auth/mfa/verify after the second factor succeeds.
 export const login = async (req: Request, res: Response) => {
   const { email, phone, password } = req.body;
 
   try {
-    const { user, accessToken, refreshToken } = await authService.loginUser(email, phone, password);
+    const { user } = await authService.loginUser(email, phone, password);
 
-    res.cookie("refreshToken", refreshToken, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      maxAge: 24 * 60 * 60 * 1000,
-    });
+    const mfaRequirement = await getUserMfaRequirement(user);
+    if (mfaRequirement.required) {
+      const challengeId = await createChallenge({
+        kind: "user",
+        subjectId: user.id,
+        purpose: "login",
+        enrollmentRequired: mfaRequirement.enrollmentRequired,
+      });
+      return res.json({
+        mfaRequired: true,
+        challengeId,
+        enrollmentRequired: mfaRequirement.enrollmentRequired,
+      });
+    }
 
     // Fire-and-forget: never block/slow the login response for this
     loginHistoryService.recordLoginAttempt({
@@ -208,7 +228,7 @@ export const login = async (req: Request, res: Response) => {
       attemptedPhone: phone,
     });
 
-    res.json({ message: "Login successful", accessToken, user: authService.toPublicUser(user) });
+    return issueAuthSessionResponse(req, res, user);
   } catch (err: any) {
     loginHistoryService.recordLoginAttempt({
       req,
@@ -376,8 +396,28 @@ export const socialLogin = async (req: Request, res: Response) => {
       }
     }
 
+    // MFA: a protected or policy-enforced account must complete the second
+    // factor via /api/auth/mfa/verify before any tokens are issued.
+    const mfaRequirement = await getUserMfaRequirement(user);
+    if (mfaRequirement.required) {
+      const challengeId = await createChallenge({
+        kind: "user",
+        subjectId: user.id,
+        purpose: "login",
+        enrollmentRequired: mfaRequirement.enrollmentRequired,
+      });
+      return res.json({
+        mfaRequired: true,
+        challengeId,
+        enrollmentRequired: mfaRequirement.enrollmentRequired,
+      });
+    }
+
     // Generate access + refresh tokens
     const { accessToken, refreshToken } = authService.generateTokens(user);
+
+    // Register the refresh session so rotation/revocation apply uniformly.
+    await registerSessionForToken(user.id, refreshToken, sessionMetaFrom(req));
 
     // Set refresh token in HTTP-only cookie
     res.cookie("refreshToken", refreshToken, {
@@ -522,6 +562,25 @@ export const verifyResetToken = async (req: Request, res: Response) => {
 
 // ------------------- Reset Password -------------------
 export const resetPassword = async (req: Request, res: Response) => {
+  // Returns an HTTP response (and truthy) when MFA blocks the reset;
+  // otherwise null so the caller proceeds with the password update.
+  const requireMfaForPasswordReset = async (
+    userId: string,
+    body: any
+  ): Promise<Response | null> => {
+    const mfa = await prisma.userMfa.findUnique({ where: { userId } });
+    if (!mfa || mfa.status !== "ENABLED") return null;
+    const ok = await verifySecondFactor("user", userId, {
+      code: body?.mfaCode,
+      recoveryCode: body?.recoveryCode,
+    });
+    if (ok) return null;
+    return res.status(403).json({
+      message: "MFA verification required",
+      mfaRequired: true,
+    });
+  };
+
   try {
     const { token, phone, otp, newPassword, confirmPassword } = req.body;
 
@@ -551,6 +610,12 @@ export const resetPassword = async (req: Request, res: Response) => {
         return res.status(400).json({ message: "User not found" });
       }
 
+      // MFA: an enabled account must prove the second factor before the
+      // password is changed — a mailbox/phone compromise alone must not be
+      // enough to take over an MFA-protected account.
+      const mfaGate = await requireMfaForPasswordReset(user.id, req.body);
+      if (mfaGate) return mfaGate;
+
       // Update password
       const hashedPassword = await bcrypt.hash(newPassword, 10);
       await prisma.user.update({
@@ -560,6 +625,10 @@ export const resetPassword = async (req: Request, res: Response) => {
 
       // Consume the token after successful password reset
       await verificationService.consumePasswordResetToken(token);
+
+      // Revoke every existing session — tokens issued under the old
+      // credentials must not survive the reset.
+      await revokeAllUserSessions(user.id);
 
       return res.json({ message: "Password reset successfully" });
     }
@@ -579,12 +648,18 @@ export const resetPassword = async (req: Request, res: Response) => {
         return res.status(400).json({ message: "User not found" });
       }
 
+      const mfaGate = await requireMfaForPasswordReset(user.id, req.body);
+      if (mfaGate) return mfaGate;
+
       // Update password
       const hashedPassword = await bcrypt.hash(newPassword, 10);
       await prisma.user.update({
         where: { id: user.id },
         data: { password: hashedPassword }
       });
+
+      // Revoke every existing session.
+      await revokeAllUserSessions(user.id);
 
       return res.json({ message: "Password reset successfully" });
     }
@@ -635,6 +710,10 @@ export const changePassword = async (req: AuthRequest, res: Response) => {
     // 🔐 Update password via service
     await authService.changePassword(userId, newPassword);
 
+    // Revoke every existing session — tokens issued under the old password
+    // must not survive the change. The caller must log in again.
+    await revokeAllUserSessions(userId);
+
     return res.json({ message: "Password changed successfully" });
 
   } catch (err: any) {
@@ -666,13 +745,19 @@ async function isRefreshEligible(payload: any): Promise<boolean> {
   return true;
 }
 
-export const refresh = (req: Request, res: Response) => {
-
+// ------------------- Refresh Token -------------------
+// Registry-backed rotation: the presented refresh token must match an active
+// AuthSession row; the old token is single-use and a rotated token + cookie
+// is issued. Replay of a long-revoked token revokes ALL of the user's
+// sessions (theft detection). Legacy pre-registry tokens are still accepted
+// while AUTH_SESSION_ROLLOUT != "registry-only".
+export const refresh = async (req: Request, res: Response) => {
   const token = req.cookies.refreshToken;
   if (!token) return res.status(401).json({ message: "Refresh token not found" });
 
-  jwt.verify(token, REFRESH_TOKEN_SECRET, async (err: any, payload: any) => {
-    if (err) return res.status(403).json({ message: "Invalid refresh token" });
+  try {
+    const outcome = await rotateAuthSession(token, sessionMetaFrom(req));
+    const payload = outcome.payload;
 
     // Phase 4: issue a new access token only to an account authenticateUser
     // would still accept (it re-checks these on every request); otherwise the
@@ -682,6 +767,15 @@ export const refresh = (req: Request, res: Response) => {
     } catch (e: any) {
       console.error("[auth] refresh eligibility check failed:", e?.code ?? e?.name ?? "error");
       return res.status(500).json({ message: "Internal server error" });
+    }
+
+    if (outcome.kind === "rotated") {
+      res.cookie("refreshToken", outcome.refreshToken, {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
+        maxAge: 24 * 60 * 60 * 1000,
+      });
     }
 
     const accessToken = jwt.sign(
@@ -695,11 +789,21 @@ export const refresh = (req: Request, res: Response) => {
       { expiresIn: "3h" }
     );
     res.json({ accessToken });
-  });
+  } catch {
+    return res.status(403).json({ message: "Invalid refresh token" });
+  }
 };
 
 // ------------------- Logout -------------------
-export const logout = (req: Request, res: Response) => {
+export const logout = async (req: Request, res: Response) => {
+  const token = req.cookies?.refreshToken;
+  if (token) {
+    try {
+      await revokeAuthSessionByToken(token);
+    } catch (e: any) {
+      console.error("[auth] logout session revocation failed:", e?.code ?? e?.name ?? "error");
+    }
+  }
   res.clearCookie("refreshToken", { httpOnly: true, sameSite: "strict" });
   res.json({ message: "Logged out successfully" });
 };

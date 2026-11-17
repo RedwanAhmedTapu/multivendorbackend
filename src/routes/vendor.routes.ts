@@ -51,6 +51,10 @@ router.post("/", ...adminOnly, validate(createVendorSchema), vendorController.cr
 // Get all vendors with filtering and pagination (Admin/Employee)
 router.get("/", ...vendorList, vendorController.getVendors);
 
+// Platform-wide quarterly GMV + commission income (admin only). Registered
+// before "/:id" so the literal segment is never parsed as a vendor id.
+router.get("/insights", ...adminOnly, vendorController.getVendorInsights);
+
 // Get vendor by ID (Admin/Employee/Own vendor)
 router.get("/:id", ...ownVendor(), vendorController.getVendorById);
 

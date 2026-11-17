@@ -12,9 +12,10 @@
 import { Router } from "express";
 import { authenticateUser, authorizeRoles } from "../../middlewares/auth.middleware.ts";
 import { blockVendorEmployees, requirePermission } from "../../middlewares/permission.middleware.ts";
-import { authGeneralRateLimiter, loginRateLimiter } from "../../middlewares/rateLimit.middleware.ts";
+import { authGeneralRateLimiter, loginRateLimiter, mfaVerifyLimiter } from "../../middlewares/rateLimit.middleware.ts";
 import { authenticateAgent } from "./middlewares/agent-auth.middleware.ts";
 import * as authC from "./controllers/agent-auth.controller.ts";
+import * as agentMfaC from "./controllers/agent-mfa.controller.ts";
 import * as portalC from "./controllers/agent-portal.controller.ts";
 import * as adminC from "./controllers/agent-admin.controller.ts";
 import * as commissionC from "./controllers/agent-commission.controller.ts";
@@ -40,6 +41,14 @@ agentAuthRouter.get("/sessions", authenticateAgent, authC.sessions);
 agentAuthRouter.delete("/sessions/:id", authenticateAgent, authC.revokeSession);
 agentAuthRouter.patch("/profile", authenticateAgent, authC.updateProfile);
 agentAuthRouter.patch("/notification-prefs", authenticateAgent, authC.updateNotificationPrefs);
+
+// Agent MFA (D5): public login completion + authenticated self-service.
+agentAuthRouter.post("/mfa/verify", mfaVerifyLimiter, authC.mfaVerify);
+agentAuthRouter.get("/mfa/status", authenticateAgent, agentMfaC.status);
+agentAuthRouter.post("/mfa/setup/start", authenticateAgent, agentMfaC.setupStart);
+agentAuthRouter.post("/mfa/setup/verify", authenticateAgent, agentMfaC.setupVerify);
+agentAuthRouter.post("/mfa/disable", authenticateAgent, agentMfaC.disable);
+agentAuthRouter.post("/mfa/recovery-codes/regenerate", authenticateAgent, agentMfaC.regenerateCodes);
 
 // ── /api/agent ───────────────────────────────────────────────────────────
 export const agentPortalRouter = Router();

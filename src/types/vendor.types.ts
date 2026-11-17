@@ -5,6 +5,7 @@ import {
   DocumentType,
   DocumentVerificationStatus,
   SubscriptionPlan,
+  PayoutCycle,
   VerificationStatus,
   AccountType,
   BusinessType,
@@ -80,6 +81,10 @@ export interface VendorFilterQuery {
   commissionMax?: number;
   createdFrom?: Date;
   createdTo?: Date;
+  /** Subscription plan filter. "NONE" = vendors with no subscription row. */
+  planType?: SubscriptionPlan | "NONE";
+  /** Payout rule cycle filter. "NONE" = vendors without a payout rule override. */
+  payoutCycle?: PayoutCycle | "NONE";
   page?: number;
   limit?: number;
   sortBy?:

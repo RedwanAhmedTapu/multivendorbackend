@@ -66,6 +66,25 @@ export const login = handle(async (req, res) => {
   getAgentAuthConfig();
   const data = agentLoginSchema.parse(req.body);
   const result = await auth.loginAgent(data, requestOrigin(req));
+  if (result.mfaRequired) {
+    // Second factor required — no tokens, no cookie until /mfa/verify.
+    ok(res, { mfaRequired: true, challengeId: result.challengeId }, undefined, 200);
+    return;
+  }
+  setRefreshCookie(res, result.refreshToken);
+  ok(res, { accessToken: result.accessToken, agent: result.agent });
+});
+
+export const mfaVerify = handle(async (req, res) => {
+  getAgentAuthConfig();
+  const result = await auth.completeAgentMfaLogin(
+    {
+      challengeId: String(req.body?.challengeId ?? ""),
+      code: typeof req.body?.code === "string" ? req.body.code : undefined,
+      recoveryCode: typeof req.body?.recoveryCode === "string" ? req.body.recoveryCode : undefined,
+    },
+    requestOrigin(req),
+  );
   setRefreshCookie(res, result.refreshToken);
   ok(res, { accessToken: result.accessToken, agent: result.agent });
 });

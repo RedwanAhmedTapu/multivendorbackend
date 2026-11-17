@@ -13,7 +13,10 @@ import { recalculateMasterOrderStatus, COD_REVIEW_RISK_THRESHOLD } from "./vendo
 import { AccountingService } from "./accounting.services.ts";
 import { paymentService } from "./payment.service.ts";
 import { releaseAllocationsForOrderItem, createCancellationRefundOnce } from "./order.service.ts";
-import { getPlatformSetting } from "../modules/shared/platform-settings.ts";
+import {
+  resolveCommissionRateDecimal,
+  type CommissionSource,
+} from "../modules/commission/commission-rate.service.ts";
 import { postDeliveryVoucherForVendorOrder, reverseEvent0aForOrder } from "./order-accounting.service.ts";
 import { accrueAgentCommissionForDeliverySafe } from "../modules/agent/services/agent-commission.service.ts";
 import { runStockMutation } from "../modules/shared/stock-mutations.ts";
@@ -162,40 +165,19 @@ const orderDetailInclude = {
 // model lands in the client on the next successful generate/restart.
 export type ResolvedCommission = {
   rate: Decimal;
-  source: "VENDOR_CATEGORY" | "VENDOR" | "CATEGORY" | "GLOBAL_DEFAULT";
+  source: CommissionSource;
 };
 
-
+// The resolver itself lives in modules/commission (single source of truth for
+// VENDOR_CATEGORY → VENDOR → BADGE_CATEGORY → BADGE → CATEGORY (ancestor
+// fallback) → GLOBAL_DEFAULT). Accounting consumes fractions, so the single
+// percent→fraction conversion happens there; voucher/agent math is unchanged.
 export async function resolveCommissionRateForLine(
   vendorId: string,
   categoryId: string | null,
 ): Promise<ResolvedCommission> {
-  if (categoryId) {
-    const vendorCategory = await prisma.vendorCommission.findUnique({
-      where: { vendorId_categoryId: { vendorId, categoryId } },
-    });
-    if (vendorCategory) return { rate: new Decimal(vendorCategory.rate), source: "VENDOR_CATEGORY" };
-  }
-
-  const vendorWide = await prisma.vendorCommission.findFirst({
-    where: { vendorId, categoryId: null },
-  });
-  if (vendorWide) return { rate: new Decimal(vendorWide.rate), source: "VENDOR" };
-
-  if (categoryId) {
-    const category = await prisma.categoryCommission.findUnique({ where: { categoryId } });
-    if (category) return { rate: new Decimal(category.rate), source: "CATEGORY" };
-  }
-
-  const globalDefault = await getPlatformSetting("commission_default_rate");
-  if (!globalDefault) {
-    throw new Error(
-      "Commission configuration error: platform_settings key 'commission_default_rate' is missing — " +
-        "refusing to fall back to 0% (per spec). Seed the key and retry.",
-    );
-  }
-  // stored in PERCENT units (e.g. "10" = 10%) → fraction
-  return { rate: new Decimal(globalDefault.value).dividedBy(100), source: "GLOBAL_DEFAULT" };
+  const resolved = await resolveCommissionRateDecimal(vendorId, categoryId);
+  return { rate: resolved.rate, source: resolved.source };
 }
 
 /**

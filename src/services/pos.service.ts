@@ -141,6 +141,9 @@ const collectionRef = (invoiceNo: string, opId: string) => `${invoiceNo}-DP-${op
 /** Credit terms whose changes are audited (AuditLog, action POS_CREDIT_TERMS_CHANGED). */
 const CREDIT_TERM_KEYS = ["loanLimit", "loanInterestRate", "loanTenureDays"] as const;
 
+/** The values the customer form can store in creditScore. */
+const CREDIT_SCORES = ["Excellent", "Good", "Fair", "Poor", "No History"];
+
 /** The credit rule on authoritative values: a facility exists and due + needed stays within it. */
 function withinCredit(c: { loanLimit: number; due: number }, needed: number): boolean {
   const limit = Number(c.loanLimit) || 0;
@@ -1072,6 +1075,12 @@ export class PosService {
         if (!Number.isInteger(d) || d < 0 || d > 3650) throw bad("loanTenureDays is invalid");
         out.loanTenureDays = d;
       }
+    }
+    if ("creditScore" in data) {
+      if (!canSetCredit) throw forbidden("You don't have permission to set credit terms");
+      const score = str(data.creditScore, "creditScore", { max: 20 });
+      if (!score || !CREDIT_SCORES.includes(score)) throw bad("creditScore is invalid");
+      out.creditScore = score;
     }
     return out;
   }

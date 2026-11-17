@@ -40,14 +40,46 @@ import type {
 } from "@/types/vendor.types.ts";
 import { deleteFromR2 } from "../lib/cloudflare-r2.ts";
 import { PLATFORM_ACCOUNTS, VENDOR_ACCOUNT_TEMPLATE } from "../constants/chartOfAccountTemplates.ts";
-import { documentRequiresExpiry, parseOptionalDate } from "../constants/vendor-documents.ts";
+import {
+  documentRequiresExpiry,
+  parseOptionalDate,
+} from "../constants/vendor-documents.ts";
 import { invalidateVendorProductCaches } from "../config/cache.ts";
 import { publishedReviewFilter } from "../modules/product-module/services/product/review-moderation.scope.ts";
 import { posSubscriptionService } from "./pos-subscription.service.ts";
+import {
+  applyBulkCommission,
+  setVendorCommission,
+} from "../modules/commission/commission.service.ts";
 const prisma = new PrismaClient();
 
 /** Test hook (same pattern as orderServiceDb / paymentServiceDb): this module's own client. */
 export const vendorServiceDb = prisma;
+
+/** Asia/Dhaka is a fixed UTC+6 offset (no DST), so quarter bounds are offset math. */
+const DHAKA_OFFSET_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Resolve a `YYYY-Qn` label (default: the current Dhaka quarter) to [from, to)
+ * UTC instants. `to` is exclusive so `gte/lt` never double-counts a boundary row.
+ */
+export function resolveDhakaQuarter(quarter?: string, now: Date = new Date()) {
+  const raw = typeof quarter === "string" ? quarter.trim() : "";
+  const match = raw ? /^(\d{4})-q([1-4])$/i.exec(raw) : null;
+  if (raw && !match) {
+    throw Object.assign(new Error("quarter must be in the format YYYY-Q1…Q4"), {
+      statusCode: 400,
+    });
+  }
+  const dhakaNow = new Date(now.getTime() + DHAKA_OFFSET_MS);
+  const year = match ? Number(match[1]) : dhakaNow.getUTCFullYear();
+  const q = match ? Number(match[2]) : Math.floor(dhakaNow.getUTCMonth() / 3) + 1;
+  return {
+    key: `${year}-Q${q}`,
+    from: new Date(Date.UTC(year, (q - 1) * 3, 1) - DHAKA_OFFSET_MS),
+    to: new Date(Date.UTC(year, q * 3, 1) - DHAKA_OFFSET_MS),
+  };
+}
 
 /**
  * Phase 1 S3/P3: a vendor status change alters which products are public
@@ -261,6 +293,8 @@ export class VendorService {
       commissionMax,
       createdFrom,
       createdTo,
+      planType,
+      payoutCycle,
       page = 1,
       limit = 10,
       sortBy = "createdAt",
@@ -294,14 +328,27 @@ export class VendorService {
           },
         ],
       }),
-      ...(commissionMin !== undefined && {
-        currentCommissionRate: { gte: commissionMin },
-      }),
-      ...(commissionMax !== undefined && {
-        currentCommissionRate: { lte: commissionMax },
+      // One object: separate spreads would overwrite the same
+      // `currentCommissionRate` key, silently dropping the min bound.
+      ...((commissionMin !== undefined || commissionMax !== undefined) && {
+        currentCommissionRate: {
+          ...(commissionMin !== undefined && { gte: commissionMin }),
+          ...(commissionMax !== undefined && { lte: commissionMax }),
+        },
       }),
       ...(createdFrom && { createdAt: { gte: createdFrom } }),
       ...(createdTo && { createdAt: { lte: createdTo } }),
+      // "NONE" is an explicit filter (no relation row), not "no filter".
+      ...(planType === "NONE"
+        ? { subscription: { is: null } }
+        : planType
+          ? { subscription: { planType } }
+          : {}),
+      ...(payoutCycle === "NONE"
+        ? { payoutRule: { is: null } }
+        : payoutCycle
+          ? { payoutRule: { cycle: payoutCycle } }
+          : {}),
     };
 
     const [vendors, total] = await Promise.all([
@@ -351,6 +398,77 @@ export class VendorService {
         page,
         limit,
         pages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  /**
+   * Platform-wide quarterly figures for the vendor directory KPIs.
+   *
+   * GMV = Σ VendorOrder.subtotal for DELIVERED rows bucketed by deliveredAt
+   * (the same definition VendorPerformance/grossRevenue use). Platform take =
+   * net credit minus debit on the ADMIN "Platform Commission Income" ledger
+   * account, so returns and reversals net out and commission VAT stays out
+   * (VAT posts to "Output Tax Payable", a different account).
+   *
+   * LedgerEntry rows are written only when a voucher is posted (drafts live in
+   * voucherDraftEntry), so no voucher-status join is needed here.
+   *
+   * `coverage` is returned so the UI can distinguish "genuinely ৳0" from
+   * "no data in this quarter" instead of presenting an empty ledger as revenue.
+   */
+  async getQuarterInsights(quarter?: string) {
+    const range = resolveDhakaQuarter(quarter);
+    const commissionCode = PLATFORM_ACCOUNTS.find((a) => a.name === "Platform Commission Income")!.code;
+
+    const [gmv, commissionAccount] = await Promise.all([
+      prisma.vendorOrder.aggregate({
+        where: { status: "DELIVERED", deliveredAt: { gte: range.from, lt: range.to } },
+        _sum: { subtotal: true },
+        _count: { _all: true },
+      }),
+      prisma.chartOfAccount.findFirst({
+        where: { entityType: "ADMIN", entityId: null, code: commissionCode },
+        select: { id: true },
+      }),
+    ]);
+
+    let platformTake = new Prisma.Decimal(0);
+    let ledgerEntries = 0;
+    let ledgerFrom: Date | null = null;
+    let ledgerTo: Date | null = null;
+
+    if (commissionAccount) {
+      const ledger = await prisma.ledgerEntry.aggregate({
+        where: { accountId: commissionAccount.id, entryDate: { gte: range.from, lt: range.to } },
+        _sum: { debitAmount: true, creditAmount: true },
+        _count: { _all: true },
+        _min: { entryDate: true },
+        _max: { entryDate: true },
+      });
+      platformTake = new Prisma.Decimal(ledger._sum.creditAmount ?? 0).minus(ledger._sum.debitAmount ?? 0);
+      ledgerEntries = ledger._count._all;
+      ledgerFrom = ledger._min.entryDate;
+      ledgerTo = ledger._max.entryDate;
+    }
+
+    const round2 = (v: Prisma.Decimal | number) => Math.round(Number(v.toString()) * 100) / 100;
+
+    return {
+      quarter: {
+        key: range.key,
+        from: range.from.toISOString(),
+        to: range.to.toISOString(),
+        toExclusive: true,
+      },
+      currency: "BDT",
+      gmv: round2(gmv._sum.subtotal ?? 0),
+      platformTake: round2(platformTake),
+      coverage: {
+        deliveredOrders: gmv._count._all,
+        ledgerEntries,
+        ledgerFrom: ledgerFrom ? ledgerFrom.toISOString() : null,
+        ledgerTo: ledgerTo ? ledgerTo.toISOString() : null,
       },
     };
   }
@@ -1271,37 +1389,15 @@ async requestReVerification(vendorId: string) {
   // ================================
 
  async setCommissionRate(vendorId: string, data: VendorCommissionRequest) {
-  return await prisma.$transaction(async (tx) => {
-
-    await tx.vendorCommission.upsert({
-      where: {
-        vendorId_categoryId: {
-          vendorId,
-          categoryId: data.categoryId || null,   // composite key
-        },
-      },
-
-      update: {
-        rate: data.rate,
-      },
-
-      create: {
-        vendorId,
-        categoryId: data.categoryId || null,
-        rate: data.rate,
-      },
-    });
-
-    // Update only global commission (no category ID)
-    if (!data.categoryId) {
-      await tx.vendor.update({
-        where: { id: vendorId },
-        data: { currentCommissionRate: data.rate },
-      });
-    }
-
-    return { success: true, message: "Commission rate set successfully" };
+  // Delegates to the commission module: percent validation, vendor-wide
+  // findFirst create/update (H-01), history + AuditLog (H-04).
+  await setVendorCommission({
+    vendorId,
+    categoryId: data.categoryId || null,
+    rate: data.rate,
+    note: (data as any).note ?? null,
   });
+  return { success: true, message: "Commission rate set successfully" };
 }
 
 
@@ -1317,51 +1413,30 @@ async requestReVerification(vendorId: string) {
   }
 
  async bulkUpdateCommissions(data: BulkCommissionUpdateRequest) {
-  return await prisma.$transaction(async (tx) => {
-    
-    // 1️⃣ Validate vendorIds
-    const existingVendors = await tx.vendor.findMany({
-      where: { id: { in: data.vendorIds } },
-      select: { id: true },
-    });
-
-    const existingIds = existingVendors.map(v => v.id);
-    const missingIds = data.vendorIds.filter(id => !existingIds.includes(id));
-
-    if (missingIds.length > 0) {
-      throw new Error(`Invalid vendorId(s): ${missingIds.join(", ")}`);
-    }
-
-    // 2️⃣ Upsert commissions (NOT create)
-    const promises = data.vendorIds.map(vendorId =>
-      tx.vendorCommission.upsert({
-        where: {
-          vendorId_categoryId: {
-            vendorId,
-            categoryId: data.categoryId || null,
-          }
-        },
-        create: {
-          vendorId,
-          categoryId: data.categoryId || null,
-          rate: data.rate,
-          note: data.note,
-          effectiveFrom: data.effectiveFrom || new Date(),
-        },
-        update: {
-          rate: data.rate,
-          note: data.note,
-          effectiveFrom: data.effectiveFrom || new Date(),
-        }
-      })
-    );
-
-    await Promise.all(promises);
-
-    
-
-    return { updated: data.vendorIds.length };
+  // Legacy contract kept (vendorIds + optional categoryId + percent rate).
+  // The broken note/effectiveFrom writes (unknown schema fields) are gone.
+  const existing = await prisma.vendor.findMany({
+    where: { id: { in: data.vendorIds } },
+    select: { id: true },
   });
+  const existingIds = new Set(existing.map((v) => v.id));
+  const missingIds = data.vendorIds.filter((id) => !existingIds.has(id));
+  if (missingIds.length > 0) {
+    throw new Error(`Invalid vendorId(s): ${missingIds.join(", ")}`);
+  }
+
+  const result = await applyBulkCommission(
+    {
+      vendorIds: data.vendorIds,
+      target: data.categoryId ? "CATEGORIES" : "ALL",
+      categoryIds: data.categoryId ? [data.categoryId] : [],
+      mode: "FIXED",
+      value: data.rate,
+      note: data.note ?? null,
+    },
+    null,
+  );
+  return { updated: result.updated };
 }
 
 

@@ -38,6 +38,7 @@ type Group = "admin" | "own" | "ownStaffInventory" | "list" | "document";
 const ROUTES: [string, string, Group][] = [
   ["post", "/", "admin"],
   ["get", "/", "list"],
+  ["get", "/insights", "admin"],
   ["get", "/:id", "own"],
   ["patch", "/:id/profile", "own"],
   ["patch", "/:id/active", "admin"],
@@ -169,7 +170,7 @@ function expected(who: Who, group: Group): string {
 
 // ── structure ───────────────────────────────────────────────────────────────
 
-test("exactly the 46 known routes are mounted", () => {
+test("exactly the 47 known routes are mounted", () => {
   const mounted = ((vendorRoutes as any).stack as any[])
     .filter((l) => l.route)
     .flatMap((l) => Object.keys(l.route.methods).map((m) => `${m} ${l.route.path}`))
@@ -198,7 +199,7 @@ test("no route is shadowed: a concrete URL for every route dispatches to that ro
 
 // ── access matrix ───────────────────────────────────────────────────────────
 
-test("access matrix: 46 routes × 9 identities through the real middleware", async () => {
+test("access matrix: 47 routes × 9 identities through the real middleware", async () => {
   const restore = stubAuth();
   try {
     const mismatches: string[] = [];

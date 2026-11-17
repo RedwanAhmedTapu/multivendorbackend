@@ -15,6 +15,7 @@ import cookieParser from "cookie-parser";
 
 // Import routes
 import authRoutes from "./modules/auth/routes/auth.routes.ts";
+import mfaRoutes from "./modules/auth/routes/mfa.routes.ts";
 import webauthnRoutes from "./modules/auth/routes/webauthn.routes.ts";
 import customerProfileRouter from './routes/customerProfile.routes.ts';
 import productRoutes from "../src/modules/product-module/routes/product.routes.ts";
@@ -67,6 +68,8 @@ import UserAddressRoutes  from './routes/user-address.routes.ts';
 import footerSettingsRoutes from "./routes/footerSettings.routes.ts";
 import vendorOrderRoutes from "./routes/vendor.order.routes.ts";
 import adminOrderRoutes from "./routes/admin.order.routes.ts";
+import adminDashboardRoutes from "./routes/admin.dashboard.routes.ts";
+import commissionRoutes from "./routes/commission.routes.ts";
 import notificationRoutes from "./routes/notification.routes.ts";
 import fraudProviderAdminRoutes from "./modules/fraud-checker-module/admin/fraud-provider.admin.routes.ts";
 import supplierRoutes      from './routes/supplier.routes.ts';
@@ -163,6 +166,7 @@ app.use("/uploads", express.static(path.join(__dirname, "../uploads")));
 app.use('/templates', express.static(path.join(__dirname, 'templates')));
 
 // ✅ Routes
+app.use("/api/auth/mfa", mfaRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/webauthn", webauthnRoutes);
 app.use("/api/sliders", sliderRoutes);
@@ -191,6 +195,10 @@ app.use("/api/admin-orders", adminOrderRoutes);
 // Vendor Performance (Phase 2): snapshot reads only — nightly jobs write them.
 app.use("/api/vendor-performance", vendorPerformanceRouter);
 app.use("/api/admin/vendor-performance", adminVendorPerformanceRouter);
+// Admin dashboard analytics summary (ADMIN-only; see admin.dashboard.service).
+app.use("/api/admin/dashboard", adminDashboardRoutes);
+// Admin Commission module (global/category/vendor/badge rates + history).
+app.use("/api/admin/commission", commissionRoutes);
 // Session-scoped notification inbox (read state + readAt).
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/admin-fraud-providers", fraudProviderAdminRoutes);

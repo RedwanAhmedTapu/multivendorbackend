@@ -31,6 +31,11 @@ export class VendorController {
     this.vendorService = new VendorService();
   }
 
+  // Filter vocabularies are explicit so the API rejects typos instead of
+  // silently returning an unfiltered list.
+  private static readonly PLAN_FILTERS = ["FREE", "BASIC", "PREMIUM", "ENTERPRISE", "NONE"] as const;
+  private static readonly PAYOUT_CYCLE_FILTERS = ["WEEKLY", "BIWEEKLY", "MONTHLY", "QUARTERLY", "CUSTOM", "NONE"] as const;
+
   // Vendor CRUD Operations
   createVendor = async (req: Request, res: Response) => {
     try {
@@ -53,6 +58,26 @@ export class VendorController {
 
   getVendors = async (req: Request, res: Response) => {
     try {
+      const planType = typeof req.query.planType === "string" && req.query.planType
+        ? req.query.planType.toUpperCase()
+        : undefined;
+      if (planType && !VendorController.PLAN_FILTERS.includes(planType as any)) {
+        return res.status(400).json({
+          success: false,
+          message: `planType must be one of ${VendorController.PLAN_FILTERS.join(", ")}`,
+        });
+      }
+
+      const payoutCycle = typeof req.query.payoutCycle === "string" && req.query.payoutCycle
+        ? req.query.payoutCycle.toUpperCase()
+        : undefined;
+      if (payoutCycle && !VendorController.PAYOUT_CYCLE_FILTERS.includes(payoutCycle as any)) {
+        return res.status(400).json({
+          success: false,
+          message: `payoutCycle must be one of ${VendorController.PAYOUT_CYCLE_FILTERS.join(", ")}`,
+        });
+      }
+
       const filters: VendorFilterQuery = {
         status: req.query.status as VendorStatus,
         search: req.query.search as string,
@@ -60,6 +85,8 @@ export class VendorController {
         commissionMax: req.query.commissionMax ? parseFloat(req.query.commissionMax as string) : undefined,
         createdFrom: req.query.createdFrom ? new Date(req.query.createdFrom as string) : undefined,
         createdTo: req.query.createdTo ? new Date(req.query.createdTo as string) : undefined,
+        planType: planType as VendorFilterQuery["planType"],
+        payoutCycle: payoutCycle as VendorFilterQuery["payoutCycle"],
         page: req.query.page ? parseInt(req.query.page as string) : 1,
         limit: req.query.limit ? parseInt(req.query.limit as string) : 10,
         sortBy: req.query.sortBy as any,
@@ -82,8 +109,27 @@ export class VendorController {
     }
   };
 
-  getVendorById = async (req: Request, res: Response) => {
+  /**
+   * GET /api/vendormanagement/insights?quarter=YYYY-Qn
+   * Platform-wide GMV (delivered) and platform commission income for a quarter.
+   */
+  getVendorInsights = async (req: Request, res: Response) => {
     try {
+      const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
+      const data = await this.vendorService.getQuarterInsights(quarter);
+
+      res.json({ success: true, data });
+    } catch (error: any) {
+      const status = error?.statusCode === 400 ? 400 : 500;
+      res.status(status).json({
+        success: false,
+        message: status === 400 ? error.message : 'Failed to load vendor insights',
+        error: error.message
+      });
+    }
+  };
+
+  getVendorById = async (req: Request, res: Response) => {    try {
       const { id } = req.params;
 
       const vendor = await this.vendorService.getVendorById(id);

@@ -375,6 +375,60 @@ test("credit terms: only with posCredit; changes are audited with the actor; pro
   }
 });
 
+// ─── customer save whitelist ─────────────────────────────────────────────
+
+test("customer save: balances (due, loanBalance, wallet, orders, spent, last) are never client-writable; creditScore is validated", async () => {
+  const s = stubber();
+  const audits: any[] = [];
+  const ledger = { due: 480, loanBalance: 480, walletBalance: 120, orders: 7, spent: 40000, lastOrderAt: "2026-01-01T00:00:00.000Z" };
+  let stored: any = {
+    id: "C1", vendorId: "V1", name: "Karim", phone: "017", email: "karim@x.com", nid: null,
+    address: null, note: null, referrerName: null, referrerEmail: null,
+    loanLimit: 5000, loanInterestRate: 12, loanTenureDays: 30, creditScore: "Good", ...ledger,
+  };
+  let created: any = null;
+  const save = (data: any) => (stored = { ...stored, ...data });
+  const tx: any = {
+    posCustomer: {
+      findFirst: async () => ({ ...stored }),
+      update: async ({ data }: any) => save(data),
+      create: async ({ data }: any) => (created = { id: "C2", ...data }),
+    },
+    auditLog: { create: async ({ data }: any) => audits.push(data) },
+  };
+  s.model(prisma, "posCustomer", {
+    findFirst: async ({ where }: any) => (where.vendorId === "V1" && where.id === "C1" ? { id: "C1" } : null),
+    update: async ({ data }: any) => save(data),
+    create: async ({ data }: any) => (created = { id: "C2", ...data }),
+  });
+  s.set(prismaDirect, "$transaction", async (work: any) => work(tx));
+  try {
+    await svc.updateCustomer("V1", "C1", {
+      name: "Karim Uddin", phone: "017", email: "karim@x.com", nid: "1990", address: "Dhaka", note: "VIP",
+      referrerName: "Rahim", referrerEmail: "rahim@x.com",
+      loanLimit: 6000, loanInterestRate: 10, loanTenureDays: 45, creditScore: "Fair",
+      // a compromised client tries to rewrite the ledger fields:
+      due: 0, loanBalance: 0, walletBalance: 0, orders: 0, spent: 0, lastOrderAt: null,
+    }, true, creditClerk as any);
+    assert.deepEqual(
+      { due: stored.due, loanBalance: stored.loanBalance, walletBalance: stored.walletBalance, orders: stored.orders, spent: stored.spent, lastOrderAt: stored.lastOrderAt },
+      ledger,
+      "the edit leaves every balance untouched",
+    );
+    assert.equal(stored.creditScore, "Fair", "creditScore is stored when posCredit is present");
+    assert.equal(stored.name, "Karim Uddin");
+    assert.equal(audits.length, 1, "the credit-term change is still audited");
+
+    await assert.rejects(svc.updateCustomer("V1", "C1", { creditScore: "Excellent" }, false, cashier as any), (e: any) => e.statusCode === 403, "creditScore needs posCredit");
+    await assert.rejects(svc.updateCustomer("V1", "C1", { creditScore: "Platinum" }, true, owner as any), (e: any) => e.statusCode === 400, "unknown score");
+
+    await svc.createCustomer("V1", { name: "New", phone: "018", due: 50, loanBalance: 50, walletBalance: 9, orders: 3, spent: 99 }, false, cashier as any);
+    assert.deepEqual(Object.keys(created).sort(), ["id", "name", "phone", "vendorId"], "a new row only carries the profile fields, never balances");
+  } finally {
+    s.restore();
+  }
+});
+
 // ─── accounting ───────────────────────────────────────────────────────────
 
 function ledgerWorld() {

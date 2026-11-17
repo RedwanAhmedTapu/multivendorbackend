@@ -18,6 +18,17 @@ export const loginRateLimiter = rateLimit({
   message: { message: "Too many login attempts. Please try again in 15 minutes." },
 });
 
+// Strict limiter for POST /api/auth/mfa/verify — the per-challenge Redis
+// attempt cap (mfa-challenge.service.ts) is the primary guard; this is a
+// broad per-IP ceiling against challenge-id spraying.
+export const mfaVerifyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many verification attempts. Please try again later." },
+});
+
 // Looser general limiter for the rest of the auth router (register,
 // social-login, change-password, etc.) as defense-in-depth against
 // scripted abuse, without duplicating the tighter Redis-based limits

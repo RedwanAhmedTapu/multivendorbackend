@@ -43,7 +43,7 @@ export class OrderController {
 
       // Phase 2 (H-3): only the reviewed quote's hash and the customer's
       // acknowledgment are taken from the request — never amounts.
-      const { quoteHash, acknowledgePriceChanges } = req.body;
+      const { quoteHash, acknowledgePriceChanges, voucherCode } = req.body;
       const order = await orderService.placeOrder(
         userId,
         userAddressId,
@@ -51,6 +51,7 @@ export class OrderController {
         {
           quoteHash: typeof quoteHash === "string" ? quoteHash : undefined,
           acknowledgePriceChanges: acknowledgePriceChanges === true,
+          voucherCode: typeof voucherCode === "string" ? voucherCode : undefined,
         },
       );
       // Business Advisor: the committed order is the authoritative "order placed" (never awaited).

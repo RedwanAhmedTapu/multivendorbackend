@@ -6,7 +6,9 @@
 //   service — plan builder (publish rules, duplicate, archive), payment
 //   recording (amount check, idempotency, renewal), offers (vendor pricing,
 //   hidden plans, revoke), entitlement + monitor mode, usage limits, vendor
-//   isolation, jobs (expiry after grace, offer expiry never charges);
+//   isolation, gateway checkout (pay the admin-active gateway; the plan starts
+//   only on verified payment), jobs (expiry after grace, offer expiry never
+//   charges);
 //   middleware — requireFeature 402 / 429 / monitor, owner-only billing guard,
 //   additive POS fallback; migration is additive only.
 //   npx tsx --test tests/subscription-platform.test.ts
@@ -28,8 +30,8 @@ import {
   validateSubsSettings,
   type OfferRow,
 } from "../src/modules/subscriptions/subscription.rules.ts";
-import { createSubscriptionService, SubscriptionError } from "../src/modules/subscriptions/subscription.service.ts";
-import { requireFeature } from "../src/modules/subscriptions/require-feature.middleware.ts";
+import { createSubscriptionService, SubscriptionError, type SubscriptionGatewayAdapter } from "../src/modules/subscriptions/subscription.service.ts";
+import { requireFeature, requireFeatureForVendorSide } from "../src/modules/subscriptions/require-feature.middleware.ts";
 import { requireVendorOwner } from "../src/modules/subscriptions/http.ts";
 import { planGrantsPos } from "../src/middlewares/pos-entitlement.middleware.ts";
 import { createFakeBillingDb } from "./support/fake-billing-db.ts";
@@ -122,20 +124,45 @@ test("periods: calendar months clamp to month end; renewals stack on the current
 });
 
 test("settings: safe defaults for missing or broken values; strict validation on save", () => {
-  assert.deepEqual(parseSubsSettings({}), { graceDays: 3, reminderDays: 7, changeStartsFrom: "NOW", enforcement: "enforce" });
+  assert.deepEqual(parseSubsSettings({}), {
+    graceDays: 3, reminderDays: 7, changeStartsFrom: "NOW", enforcement: "enforce",
+    trialEnabled: false, trialPackageId: null, trialDays: 14, trialStart: "APPROVAL",
+  });
   assert.deepEqual(parseSubsSettings({ graceDays: "x", enforcement: "monitor" }).enforcement, "monitor");
-  assert.equal(validateSubsSettings({ graceDays: 5, reminderDays: 7, changeStartsFrom: "NOW", enforcement: "enforce" }).ok, true);
-  assert.equal(validateSubsSettings({ graceDays: 61, reminderDays: 7, changeStartsFrom: "NOW", enforcement: "enforce" }).ok, false);
-  assert.equal(validateSubsSettings({ graceDays: 5, reminderDays: 7, changeStartsFrom: "LATER", enforcement: "enforce" }).ok, false);
+  const base = { graceDays: 5, reminderDays: 7, changeStartsFrom: "NOW", enforcement: "enforce", trialEnabled: false, trialPackageId: null, trialDays: 14, trialStart: "APPROVAL" };
+  assert.equal(validateSubsSettings(base).ok, true);
+  assert.equal(validateSubsSettings({ ...base, graceDays: 61 }).ok, false);
+  assert.equal(validateSubsSettings({ ...base, changeStartsFrom: "LATER" }).ok, false);
+  // trial settings: days bounded, start one of two, a trial needs a plan
+  assert.deepEqual(
+    validateSubsSettings({ ...base, trialEnabled: true, trialPackageId: "PK1", trialDays: 30, trialStart: "REGISTRATION" }),
+    { ok: true, value: { ...base, trialEnabled: true, trialPackageId: "PK1", trialDays: 30, trialStart: "REGISTRATION" } },
+  );
+  assert.equal(validateSubsSettings({ ...base, trialEnabled: true, trialPackageId: null }).ok, false, "enabled trial needs a plan");
+  assert.equal(validateSubsSettings({ ...base, trialDays: 0 }).ok, false);
+  assert.equal(validateSubsSettings({ ...base, trialDays: 366 }).ok, false);
+  assert.equal(validateSubsSettings({ ...base, trialStart: "SOMETIME" }).ok, false);
+  assert.equal(parseSubsSettings({ trialEnabled: "true", trialPackageId: "PK1", trialDays: "30", trialStart: "REGISTRATION" }).trialEnabled, true);
 });
 
 // ─── service ────────────────────────────────────────────────────────────────
 
-function world() {
+function world(gateway?: SubscriptionGatewayAdapter) {
   const db = createFakeBillingDb({ vendor: [{ id: "V1", storeName: "Alpha" }, { id: "V2", storeName: "Beta" }] });
   let now = NOW;
-  const svc = createSubscriptionService({ db, now: () => now });
+  const svc = createSubscriptionService({ db, now: () => now, ...(gateway ? { gateway } : {}) });
   return { db, svc, setNow: (d: Date) => (now = d) };
+}
+
+/** A gateway that reports the result the test asks for; no network. */
+function fakeGateway(over: Partial<SubscriptionGatewayAdapter> = {}): SubscriptionGatewayAdapter {
+  const provider = { id: "PP1", name: "SSLCOMMERZ", sandboxBaseUrl: "https://sandbox.example", productionBaseUrl: "https://live.example" };
+  return {
+    activeProvider: async () => ({ id: provider.id, name: provider.name, provider, credential: {} }),
+    initiate: async () => ({ redirectUrl: "https://sandbox.sslcommerz.com/pay/1" }),
+    verify: async () => ({ status: "paid", gatewayRef: "BANK-77", amount: "1000.00" }),
+    ...over,
+  };
 }
 
 async function catalogue(svc: ReturnType<typeof createSubscriptionService>) {
@@ -233,6 +260,69 @@ test("admin lifecycle: activate with a reason, extend, suspend blocks features, 
   assert.equal(db.tables.vendorSubscriptionEvent.filter((e: any) => e.reason === "retry").length, 0, "no event for a refused write");
 });
 
+test("automatic trial: one per vendor, off by default, honours plan/days/start, never overwrites a paid plan, runs in the caller's transaction", async () => {
+  const { db, svc } = world();
+  const c = await catalogue(svc);
+  assert.equal(await svc.grantAutoTrial("V1"), null, "trials are off by default");
+  assert.equal(db.tables.vendorSubscriptionEvent, undefined, "nothing written when off");
+
+  const on = { graceDays: 3, reminderDays: 7, changeStartsFrom: "NOW", enforcement: "enforce", trialEnabled: true, trialPackageId: c.growth.id, trialDays: 14, trialStart: "APPROVAL" };
+  await svc.setSettings(on, ADMIN);
+
+  const granted = await svc.grantAutoTrial("V1", { origin: "Vendor approval" });
+  assert.equal(granted.status, "ACTIVE");
+  assert.equal(granted.source, "TRIAL");
+  assert.equal(granted.packageId, c.growth.id);
+  assert.equal(new Date(granted.expiresAt).toISOString(), "2026-11-20T06:00:00.000Z");
+  assert.deepEqual((await svc.entitlementFor("V1", "accounting")).limits, { users: 2 }, "the trial plan's limits apply");
+
+  // A second approval (retry) writes nothing and does not create a second row.
+  assert.equal(await svc.grantAutoTrial("V1"), null);
+  assert.equal(db.tables.vendorSubscription.filter((s: any) => s.vendorId === "V1").length, 1);
+  assert.equal(db.tables.vendorSubscriptionEvent.filter((e: any) => e.kind === "TRIAL_GRANTED").length, 1);
+
+  // A vendor who already bought a plan is never downgraded to a trial.
+  await svc.recordPayment("V2", { packageId: c.growth.id, cycleId: c.monthly.id, amount: "1000", method: "BKASH", reference: "TRX", idempotencyKey: "paid-1" }, ADMIN);
+  assert.equal(await svc.grantAutoTrial("V2"), null);
+  assert.equal(db.tables.vendorSubscription.find((s: any) => s.vendorId === "V2").source, "PAID");
+
+  // REGISTRATION start counts from the vendor's own created date.
+  const w2 = world();
+  const c2 = await catalogue(w2.svc);
+  w2.db.tables.vendor[0].createdAt = D("2026-11-01T06:00:00Z");
+  await w2.svc.setSettings({ ...on, trialPackageId: c2.growth.id, trialStart: "REGISTRATION" }, ADMIN);
+  const early = await w2.svc.grantAutoTrial("V1", { tx: w2.db });
+  assert.equal(new Date(early.startedAt).toISOString(), "2026-11-01T06:00:00.000Z");
+  assert.equal(new Date(early.expiresAt).toISOString(), "2026-11-15T06:00:00.000Z");
+});
+
+test("manual extension: works for NONE and EXPIRED vendors, stacks from max(end, now), needs a reason, never duplicates the subscription row", async () => {
+  const { db, svc, setNow } = world();
+  const c = await catalogue(svc);
+  await rejects(svc.extend("V1", { days: 10 }, ADMIN), 400, "VALIDATION");
+  await rejects(svc.extend("V1", { days: 10, reason: "no trial plan set" }, ADMIN), 422, "NO_TRIAL_PLAN");
+
+  await svc.setSettings({ graceDays: 3, reminderDays: 7, changeStartsFrom: "NOW", enforcement: "enforce", trialEnabled: false, trialPackageId: c.growth.id, trialDays: 14, trialStart: "APPROVAL" }, ADMIN);
+  // NONE: a trial is created under the configured plan, not a second subscription.
+  const first = await svc.extend("V1", { days: 10, reason: "Support goodwill" }, ADMIN);
+  assert.deepEqual([first.status, first.source, first.packageId], ["ACTIVE", "TRIAL", c.growth.id]);
+  assert.equal(new Date(first.expiresAt).toISOString(), "2026-11-16T06:00:00.000Z");
+  assert.equal(db.tables.vendorSubscriptionEvent.filter((e: any) => e.kind === "TRIAL_GRANTED").length, 1);
+  assert.equal(db.tables.auditLog.filter((a: any) => a.action === "SUBS_TRIAL_GRANTED" && a.userId === ADMIN.userId).length, 1, "admin id + reason in the audit trail");
+
+  // Extending an active trial stacks on the current end, one row only.
+  const second = await svc.extend("V1", { days: 5, reason: "Extra week" }, ADMIN);
+  assert.equal(new Date(second.expiresAt).toISOString(), "2026-11-21T06:00:00.000Z");
+  assert.equal(db.tables.vendorSubscription.filter((s: any) => s.vendorId === "V1").length, 1);
+  assert.equal(db.tables.vendorSubscriptionEvent.filter((e: any) => e.kind === "EXTENDED").length, 1);
+
+  // Past the end: the row is EXPIRED, and extending restarts from now.
+  setNow(D("2026-12-01T06:00:00Z"));
+  assert.equal((await svc.vendorCurrent("V1")).evaluation.state, "EXPIRED");
+  const back = await svc.extend("V1", { days: 7, reason: "Win-back" }, ADMIN);
+  assert.deepEqual([back.status, new Date(back.expiresAt).toISOString()], ["ACTIVE", "2026-12-08T06:00:00.000Z"]);
+});
+
 test("special offers: the vendor sees its own price; hidden plans appear only for the offered vendor; revoke restores the normal price; other vendors are unaffected", async () => {
   const { svc } = world();
   const c = await catalogue(svc);
@@ -294,26 +384,106 @@ test("usage limits: consumed atomically up to the cap, per Dhaka month; unlimite
   await assert.rejects(svc.consumeUsage("V1", "virtual_try_on", "nope"), /Unknown usage limit/);
 });
 
-test("vendor requests: one pending request per plan + cycle; ৳0 starts at once; a vendor can only withdraw its own; admin confirms exactly once", async () => {
-  const { db, svc } = world();
+test("vendor checkout: pays through the admin-active gateway; no request/approval; the gateway's verification activates the plan exactly once", async () => {
+  const { db, svc } = world(fakeGateway());
   const c = await catalogue(svc);
-  const r1 = await svc.vendorRequestPlan("V1", { packageId: c.growth.id, cycleId: c.monthly.id });
-  assert.equal(r1.status, "PENDING");
-  assert.equal((await svc.vendorRequestPlan("V1", { packageId: c.growth.id, cycleId: c.monthly.id })).payment.id, r1.payment.id);
-  await rejects(svc.vendorCancelRequest("V2", r1.payment.id), 404);
   const draft = await svc.createPackage({ name: "Draft", slug: "draft" }, ADMIN);
-  await rejects(svc.vendorRequestPlan("V1", { packageId: draft.id, cycleId: c.monthly.id }), 422, "PLAN_UNAVAILABLE");
-  const confirmed = await svc.confirmPayment(r1.payment.id, { reference: "BANK-77" }, ADMIN);
-  assert.equal(confirmed.subscription.status, "ACTIVE");
-  await rejects(svc.confirmPayment(r1.payment.id, { reference: "BANK-77" }, ADMIN), 409, "ALREADY_PROCESSED");
+  await rejects(svc.startCheckout("V1", { packageId: draft.id, cycleId: c.monthly.id }), 422, "PLAN_UNAVAILABLE");
+
+  const out = await svc.startCheckout("V1", { packageId: c.growth.id, cycleId: c.monthly.id });
+  assert.equal(out.status, "REDIRECT");
+  const row = db.tables.subscriptionPayment.find((p: any) => p.reference === out.tranId);
+  assert.deepEqual([row.status, row.method, row.amount], ["PENDING", "SSLCOMMERZ", "1000.00"]);
+  assert.equal(db.tables.vendorSubscription.length, 0, "nothing starts before the gateway verifies");
+
+  assert.equal(await svc.handlePaymentCallback("SSLCOMMERZ", out.tranId), "paid");
+  assert.equal(db.tables.vendorSubscription.find((s: any) => s.vendorId === "V1").status, "ACTIVE");
+  assert.equal(db.tables.subscriptionPayment.find((p: any) => p.id === row.id).status, "PAID");
+  assert.equal(await svc.handlePaymentCallback("SSLCOMMERZ", out.tranId), "paid", "the same callback twice applies once");
+  assert.equal(db.tables.vendorSubscriptionEvent.filter((e: any) => e.kind === "ACTIVATED").length, 1);
+  assert.equal(await svc.handlePaymentCallback("SSLCOMMERZ", "unknown-tran"), "unknown");
+  assert.equal(await svc.handlePaymentCallback("EPS", out.tranId), "unknown", "another gateway's callback is ignored");
+
+  // 100% offer → starts at once, no gateway, no PENDING row.
   await svc.createOffer({ vendorId: "V2", kind: "PERCENT_DISCOUNT", packageId: c.growth.id, value: "100", endsAt: "2026-12-31" }, ADMIN);
-  const free = await svc.vendorRequestPlan("V2", { packageId: c.growth.id, cycleId: c.monthly.id });
+  const free = await svc.startCheckout("V2", { packageId: c.growth.id, cycleId: c.monthly.id });
   assert.equal(free.status, "ACTIVE");
+  assert.equal(db.tables.subscriptionPayment.filter((p: any) => p.vendorId === "V2" && p.status === "PENDING").length, 0);
+
   const mine = await svc.vendorPayments("V1");
   assert.ok(mine.every((p: any) => db.tables.subscriptionPayment.find((x: any) => x.id === p.id).vendorId === "V1"));
 });
 
-test("jobs: expiry only after grace; offer expiry with SWITCH_PLAN opens a pending request and never charges or changes the plan; one reminder per end date", async () => {
+test("vendor checkout fails loud without an active gateway and keeps unverified results pending", async () => {
+  const noGateway = world(fakeGateway({ activeProvider: async () => { throw new Error("No active payment gateway is configured."); } }));
+  const c = await catalogue(noGateway.svc);
+  await rejects(noGateway.svc.startCheckout("V1", { packageId: c.growth.id, cycleId: c.monthly.id }), 503, "NO_GATEWAY");
+  assert.equal(noGateway.db.tables.subscriptionPayment.length, 0, "no payment row without a gateway");
+
+  const badAmount = world(fakeGateway({ verify: async () => ({ status: "paid", gatewayRef: null, amount: "10.00" }) }));
+  const c2 = await catalogue(badAmount.svc);
+  const out = await badAmount.svc.startCheckout("V1", { packageId: c2.growth.id, cycleId: c2.monthly.id });
+  assert.equal(await badAmount.svc.handlePaymentCallback("SSLCOMMERZ", out.tranId), "pending");
+  const row = badAmount.db.tables.subscriptionPayment.find((p: any) => p.reference === out.tranId);
+  assert.equal(row.status, "PENDING", "an amount mismatch is never applied");
+  assert.match(row.note, /verification mismatch/);
+  assert.equal(badAmount.db.tables.vendorSubscription.length, 0);
+
+  const failed = world(fakeGateway({ verify: async () => ({ status: "failed" }) }));
+  const c3 = await catalogue(failed.svc);
+  const out2 = await failed.svc.startCheckout("V1", { packageId: c3.growth.id, cycleId: c3.monthly.id });
+  assert.equal(await failed.svc.handlePaymentCallback("SSLCOMMERZ", out2.tranId), "failed");
+  assert.equal(failed.db.tables.subscriptionPayment.find((p: any) => p.reference === out2.tranId).status, "FAILED");
+});
+
+test("payment sync re-checks recent pending payments with the gateway, applies them once and never touches other vendors or old attempts", async () => {
+  let verifiedAmount = "10.00"; // first mismatch, then what the gateway really saw
+  const g = fakeGateway({
+    verify: async () => ({ status: "paid", gatewayRef: "G-1", amount: verifiedAmount }),
+  });
+  const { db, svc } = world(g);
+  const c = await catalogue(svc);
+  const mine = await svc.startCheckout("V1", { packageId: c.growth.id, cycleId: c.monthly.id });
+  const theirs = await svc.startCheckout("V2", { packageId: c.growth.id, cycleId: c.monthly.id });
+  assert.equal(await svc.handlePaymentCallback("SSLCOMMERZ", mine.tranId), "pending");
+  assert.equal(db.tables.subscriptionPayment.find((p: any) => p.reference === mine.tranId).status, "PENDING");
+
+  verifiedAmount = "1000.00";
+  const synced = await svc.syncPendingPayments("V1");
+  assert.deepEqual([synced.checked, synced.applied], [1, 1]);
+  assert.equal(db.tables.subscriptionPayment.find((p: any) => p.reference === mine.tranId).status, "PAID");
+  assert.equal(db.tables.subscriptionPayment.find((p: any) => p.reference === theirs.tranId).status, "PENDING", "only the vendor's own rows are checked");
+  assert.equal(db.tables.vendorSubscription.find((s: any) => s.vendorId === "V1").status, "ACTIVE");
+  assert.deepEqual(await svc.syncPendingPayments("V1"), { checked: 0, applied: 0 }, "a paid row is not checked again");
+
+  // Attempts older than a day are left for the gateway's own callback.
+  db.tables.subscriptionPayment.find((p: any) => p.reference === theirs.tranId).createdAt = new Date("2026-11-01T00:00:00Z");
+  assert.equal((await svc.syncPendingPayments("V2")).checked, 0);
+});
+
+test("checkout hands the gateway the full provider row (EPS reads its API base URL from it)", async () => {
+  const seen: { step: string; provider: any }[] = [];
+  const eps = fakeGateway({
+    activeProvider: async () => ({
+      id: "PP2", name: "EPS",
+      provider: { id: "PP2", name: "EPS", sandboxBaseUrl: "https://sandboxpgapi.eps.com.bd", productionBaseUrl: "" },
+      credential: { environment: "SANDBOX" },
+    }),
+    initiate: async (p) => { seen.push({ step: "initiate", provider: p.provider }); return { redirectUrl: "https://eps.example/pay" }; },
+    verify: async (p) => { seen.push({ step: "verify", provider: p.provider }); return { status: "paid", gatewayRef: "FE-1", amount: "1000.00" }; },
+  });
+  const { svc } = world(eps);
+  const c = await catalogue(svc);
+  const out = await svc.startCheckout("V1", { packageId: c.growth.id, cycleId: c.monthly.id });
+  assert.equal(out.status, "REDIRECT");
+  assert.equal(out.gateway, "EPS");
+  assert.match(out.tranId, /^\d{10,}$/, "EPS needs a numeric merchant transaction id");
+  assert.equal(await svc.handlePaymentCallback("EPS", out.tranId), "paid");
+  assert.deepEqual(seen.map((s) => s.step), ["initiate", "verify"]);
+  for (const s of seen) assert.equal(s.provider?.sandboxBaseUrl, "https://sandboxpgapi.eps.com.bd", `${s.step} must receive the provider row, not just id/name`);
+});
+
+test("jobs: expiry only after grace; offer expiry with SWITCH_PLAN only notifies (never charges or changes the plan); one reminder per end date", async () => {
   const { db, svc, setNow } = world();
   const c = await catalogue(svc);
   await svc.recordPayment("V1", { packageId: c.growth.id, cycleId: c.monthly.id, amount: "1000", method: "CASH", reference: "R1", idempotencyKey: "j1" }, ADMIN);
@@ -326,10 +496,9 @@ test("jobs: expiry only after grace; offer expiry with SWITCH_PLAN opens a pendi
   setNow(D("2026-11-21T00:00:00Z"));
   assert.equal(await svc.runOfferExpiry(), 1);
   assert.equal(await svc.runOfferExpiry(), 0, "idempotent");
-  const pending = db.tables.subscriptionPayment.filter((p: any) => p.vendorId === "V2");
-  assert.deepEqual(pending.map((p: any) => [p.status, p.amount]), [["PENDING", "1000.00"]]);
+  assert.equal(db.tables.subscriptionPayment.filter((p: any) => p.vendorId === "V2").length, 0, "offer expiry opens no unpaid payment");
   assert.equal(db.tables.vendorSubscription.some((s: any) => s.vendorId === "V2"), false, "plan not changed");
-  assert.ok(db.tables.notification.some((n: any) => n.targetId === "V2" && /Nothing is charged/.test(n.message)));
+  assert.ok(db.tables.notification.some((n: any) => n.targetId === "V2" && /nothing is charged until you pay/.test(n.message)));
 });
 
 // ─── middleware ─────────────────────────────────────────────────────────────
@@ -387,6 +556,33 @@ test("POS gate fallback is additive: only a granted 'pos' feature opens POS, and
   const src = readFileSync(new URL("../src/middlewares/pos-entitlement.middleware.ts", import.meta.url), "utf8");
   assert.match(src, /if \(entitlement\.canOperate\) \{/, "the POS subscription decision runs first, unchanged");
   assert.match(src, /entitlement\.state !== "SUSPENDED" && \(await planGrantsPos\(vendorId\)\)/, "an explicit POS suspension still wins");
+});
+
+test("vendor-side gate: vendor staff inherit the plan gate; admin-side callers pass through untouched", async () => {
+  const deny = { granted: false, allowed: false, reason: "FEATURE_NOT_IN_PLAN", enforced: true, monitor: false, limits: {}, subscription: { state: "EXPIRED", packageId: "P" } };
+  let out = await run(requireFeatureForVendorSide("accounting", {}, stub(deny)), { user: { role: "EMPLOYEE", vendorId: "V1" } });
+  assert.deepEqual([out.r.statusCode, out.r.body.code], [402, "FEATURE_NOT_IN_PLAN"], "vendor staff are gated by their employer's plan");
+  out = await run(requireFeatureForVendorSide("accounting", {}, stub(deny)), { user: { role: "ADMIN", vendorId: null } });
+  assert.equal(out.nexted, true, "admin is never blocked");
+  out = await run(requireFeatureForVendorSide("accounting", {}, stub(deny)), { user: { role: "EMPLOYEE", vendorId: null } });
+  assert.equal(out.nexted, true, "admin-side staff keep their existing permissions");
+  out = await run(requireFeatureForVendorSide("accounting", {}, stub(deny)), { user: { role: "VENDOR", vendorId: "V1" } });
+  assert.equal(out.r.statusCode, 402);
+});
+
+test("legacy POS cannot bypass a unified plan: the plan check runs before the legacy decision, and an unmigrated vendor keeps the legacy path", async () => {
+  const { unifiedPos } = await import("../src/middlewares/pos-entitlement.middleware.ts");
+  const expired = await unifiedPos("V1", (() => ({ entitlementFor: async () => ({ granted: false, subscription: { state: "EXPIRED", packageId: "P" } }) })) as any);
+  assert.deepEqual([expired?.unified, expired?.granted, expired?.state], [true, false, "EXPIRED"]);
+  const legacyOnly = await unifiedPos("V1", (() => ({ entitlementFor: async () => ({ granted: false, subscription: { state: "NONE", packageId: null } }) })) as any);
+  assert.equal(legacyOnly?.unified, false, "no unified plan → legacy POS flow still applies");
+  const broken = await unifiedPos("V1", (() => ({ entitlementFor: async () => { throw new Error("no tables"); } })) as any);
+  assert.equal(broken, null, "any failure leaves the legacy decision in charge");
+  const src = readFileSync(new URL("../src/middlewares/pos-entitlement.middleware.ts", import.meta.url), "utf8");
+  assert.ok(src.indexOf("plan?.unified") < src.indexOf("if (entitlement.canOperate)"), "the unified plan is checked before the legacy row");
+  const acc = readFileSync(new URL("../src/routes/accounting.routes.ts", import.meta.url), "utf8");
+  assert.ok(acc.includes("requireFeatureForVendorSide('accounting')"), "accounting routes are behind the centralized gate");
+  assert.ok(!/authenticateUser,\n\s*(?!accountingGate)/.test(acc), "every authenticated accounting route keeps the gate");
 });
 
 test("migration is additive only and not tied to existing data", () => {

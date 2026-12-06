@@ -1,0 +1,174 @@
+URL: http://localhost:3000/admin-dashboard/commission?tab=vendor
+
+FinixMart
+ADMIN DASHBOARD
+Dashboard
+Account Security
+Vendors
+All Vendors
+Vendor Payouts
+Commission
+Performance
+Customers
+All Customers
+Customer Reviews
+Live Chat
+Employees
+My HR
+Orders
+All Orders
+Review Queue
+Payment Reconciliation
+Refunds
+Accounting
+Categories
+Categories
+Bulk Categories
+Add Brand
+Brand Management
+Products
+All Products
+Product Recommendations
+Locations
+Courier & Shipping
+Providers
+Credentials
+Location Sync
+Mapping
+Pickup Stores
+Offers & Coupons
+All Offers
+Add Offer
+Promotions & Programmes
+Email & SMS Campaigns
+Advertisements
+Subscriptions & Memberships
+Plans & Subscriptions
+Agents
+Settings
+Themes & Layouts
+Product Card Design
+Global Color Palette
+Content
+Banners
+Campaign
+Blogs
+FAQ
+RA
+Redwan Ahmed
+01951959919
+ADMIN
+Session Active
+Logout
+FinixMart
+/
+Admin
+/
+Settings
+/
+Commission
+Back to Settings
+Commission
+
+Platform rates in percent — global, per vendor and badge-wise. Every change is appended to history.
+
+Overview
+Global
+Vendor Specific
+Badge Wise
+Rate Checker
+0 selected
+Select all filtered
+Bulk apply
+	VENDOR	BADGE	RATE SOURCE	OVERRIDES	EFFECTIVE %	MANAGE
+	
+
+[TEST] Vendor Two Store
+
+cmxacd4th0
+
+	—	
+
+Global default
+
+	0	10%	Open
+	
+
+1c14-v-1791127883802
+
+cmutzapek0
+
+	Silver	
+
+Vendor-wide
+
++2% of base (= 0 pt)
+
+	0	0%	Open
+	
+
+1c14-v-1791126989160
+
+cmutyrj9a0
+
+	—	
+
+Vendor-wide
+
++2% of base (= +0.2 pt)
+
+	0	10.2%	Open
+	
+
+1c14-v-1791126791002
+
+cmutyna080
+
+	Silver	
+
+Vendor-wide
+
++2% of base (= 0 pt)
+
+	0	0%	Open
+	
+
+1c14-v-1791125418367
+
+cmutxtujo0
+
+	Platn	
+
+Vendor-wide
+
++2% of base (= +0.14 pt)
+
+	0	7.14%	Open
+	
+
+cmiu83hnf0
+
+	Silver	
+
+Vendor-wide
+
++2% of base (= 0 pt)
+
+	0	0%	Open
+	
+
+Finixmart
+
+cmiu7fdrq0
+
+	—	
+
+Vendor-wide
+
++2% of base (= +0.2 pt)
+
+	2	10.2%	Open
+Showing 7 of 7
+· Page 1 of 1
+Prev
+Next

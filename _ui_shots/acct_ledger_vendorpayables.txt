@@ -1,0 +1,190 @@
+URL: http://localhost:3000/admin-dashboard/accounting?tab=ledger
+
+FinixMart
+ADMIN DASHBOARD
+Dashboard
+Account Security
+Vendors
+All Vendors
+Vendor Payouts
+Commission
+Performance
+Customers
+All Customers
+Customer Reviews
+Live Chat
+Employees
+My HR
+Orders
+All Orders
+Review Queue
+Payment Reconciliation
+Refunds
+Accounting
+Categories
+Categories
+Bulk Categories
+Add Brand
+Brand Management
+Products
+All Products
+Product Recommendations
+Locations
+Courier & Shipping
+Providers
+Credentials
+Location Sync
+Mapping
+Pickup Stores
+Offers & Coupons
+All Offers
+Add Offer
+Promotions & Programmes
+Email & SMS Campaigns
+Advertisements
+Subscriptions & Memberships
+Plans & Subscriptions
+Agents
+Settings
+Themes & Layouts
+Product Card Design
+Global Color Palette
+Content
+Banners
+Campaign
+Blogs
+FAQ
+RA
+Redwan Ahmed
+01951959919
+ADMIN
+Session Active
+Logout
+Accounting
+
+Platform ledger, vouchers, accounts and reports
+
+06 Dec 2026
+Overview
+Vouchers
+New Voucher
+Chart of Accounts
+Periods
+Trial Balance
+Ledger
+Ledger statements
+
+Every posting for a single account, with a running balance
+
+Export
+Print
+Account
+Select an account
+[ADM-AST-0001] Receivable from Payment Gateway (SSLCommerz)
+[ADM-AST-0002] Receivable from Courier (COD)
+[ADM-AST-0003] Receivable from Courier (Claims)
+[ADM-AST-0004] Cash in Operating Bank Account
+[ADM-AST-0005] Input Tax Recoverable (VAT/GST)
+[ADM-EXP-0001] Platform Discount Expense
+[ADM-EXP-0002] Payment Gateway Fees Expense
+[ADM-EXP-0003] COD Collection Fees Expense
+[ADM-EXP-0004] Courier Delivery Fees Expense
+[ADM-EXP-0005] Courier Return Delivery Expense
+[ADM-EXP-0006] Lost in Transit Expense
+[ADM-EXP-0007] Goodwill/Platform Compensation
+[ADM-INC-0001] Platform Commission Income
+[ADM-INC-0002] Courier Delivery Income
+[ADM-LIB-0001] AP — Globar Logistic Group (Liability)
+[ADM-LIB-0002] Customer Deposit Liability
+[ADM-LIB-0003] Vendor Payables
+[ADM-LIB-0004] Payable to Courier
+[ADM-LIB-0005] Payable to Payment Gateway (Refunds)
+[ADM-LIB-0006] Store Credit Liability
+[ADM-LIB-0007] Output Tax Payable (VAT/GST)
+Date range (optional)
+Pick a start and end date
+View
+
+OPENING
+
+৳ 0.00
+
+TOTAL DEBIT
+
+৳ 318,312.65
+
+TOTAL CREDIT
+
+৳ 221,463.14
+
+CLOSING
+
+৳ 96,849.51
+
+DATE	VOUCHER	TYPE	DESCRIPTION	DEBIT	CREDIT	BALANCE
+06 Dec 2026	RET26120006	RETURN	Restore commission to vendor	—	৳ 105.00	৳ 96,849.51
+06 Dec 2026	RET26120006	RETURN	Reverse product + VAT	৳ 1,050.00	—	৳ 96,954.51
+06 Dec 2026	SAL26120011	SALES	Owed to vendor	—	৳ 945.00	৳ 95,904.51
+06 Dec 2026	SAL26120009	SALES	Owed to vendor	—	৳ 945.00	৳ 96,849.51
+06 Dec 2026	SAL26120007	SALES	Owed to vendor	—	৳ 97,724.04	৳ 97,794.51
+06 Dec 2026	RET26120004	RETURN	Restore commission to vendor	—	৳ 105.00	৳ 195,518.55
+06 Dec 2026	RET26120004	RETURN	Reverse product + VAT	৳ 1,050.00	—	৳ 195,623.55
+06 Dec 2026	SAL26120005	SALES	Owed to vendor	—	৳ 945.00	৳ 194,573.55
+06 Dec 2026	PAY26120001	PAYOUT	Clear vendor liability	৳ 1,890.00	—	৳ 195,518.55
+05 Dec 2026	RET26120003	RETURN	Restore commission to vendor	—	৳ 210.00	৳ 193,628.55
+05 Dec 2026	RET26120003	RETURN	Reverse product + VAT	৳ 2,100.00	—	৳ 193,838.55
+05 Dec 2026	SAL26120003	SALES	Owed to vendor	—	৳ 1,890.00	৳ 191,738.55
+05 Dec 2026	RET26120001	RETURN	Restore commission to vendor	—	৳ 11,100.06	৳ 193,628.55
+05 Dec 2026	RET26120001	RETURN	Reverse product + VAT	৳ 108,824.10	—	৳ 204,728.61
+05 Dec 2026	SAL26120001	SALES	Owed to vendor	—	৳ 97,724.04	৳ 95,904.51
+12 Nov 2026	PAY26110001	PAYOUT	Clear vendor liability	৳ 202,898.55	—	৳ 193,628.55
+06 Oct 2026	SAL26100087	SALES	Owed to vendor	—	৳ 2,430.00	৳ -9,270.00
+06 Oct 2026	SAL26100087	SALES	Owed to vendor	—	৳ 2,430.00	৳ -6,840.00
+06 Oct 2026	SAL26100083	SALES	Owed to vendor	—	৳ 2,430.00	৳ -4,410.00
+06 Oct 2026	SAL26100083	SALES	Owed to vendor	—	৳ 2,430.00	৳ -1,980.00
+03 Oct 2026	RET26100197	RETURN	Restore commission to vendor	—	৳ 50.00	৳ 450.00
+03 Oct 2026	RET26100197	RETURN	Reverse product + VAT	৳ 500.00	—	৳ 500.00
+
+[ADM-LIB-0003] Vendor Payables · 22 postings
+
+Page 1 of 1
+Previous
+Next
+FinixMart
+Level 7, House 42, Road 11, Banani, Dhaka 1213, Bangladesh
+Tel: +880 1700 000 000 / +880 9612 345 678 · support@finixmart.com.bd
+BIN/DBID: DBID-2024-88213
+Trade License: TRAD/DNCC/091245/2024
+LEDGER STATEMENT
+Account: [ADM-LIB-0003] Vendor Payables
+Period: Beginning — Present
+Printed: 06 Dec 2026, 03:12 pm (Asia/Dhaka) · By: Redwan Ahmed · Page 1 of 1
+DATE	VOUCHER	TYPE	DESCRIPTION	DEBIT	CREDIT	BALANCE
+06 Dec 2026	RET26120006	RETURN	Restore commission to vendor		৳ 105.00	৳ 96,849.51
+06 Dec 2026	RET26120006	RETURN	Reverse product + VAT	৳ 1,050.00		৳ 96,954.51
+06 Dec 2026	SAL26120011	SALES	Owed to vendor		৳ 945.00	৳ 95,904.51
+06 Dec 2026	SAL26120009	SALES	Owed to vendor		৳ 945.00	৳ 96,849.51
+06 Dec 2026	SAL26120007	SALES	Owed to vendor		৳ 97,724.04	৳ 97,794.51
+06 Dec 2026	RET26120004	RETURN	Restore commission to vendor		৳ 105.00	৳ 195,518.55
+06 Dec 2026	RET26120004	RETURN	Reverse product + VAT	৳ 1,050.00		৳ 195,623.55
+06 Dec 2026	SAL26120005	SALES	Owed to vendor		৳ 945.00	৳ 194,573.55
+06 Dec 2026	PAY26120001	PAYOUT	Clear vendor liability	৳ 1,890.00		৳ 195,518.55
+05 Dec 2026	RET26120003	RETURN	Restore commission to vendor		৳ 210.00	৳ 193,628.55
+05 Dec 2026	RET26120003	RETURN	Reverse product + VAT	৳ 2,100.00		৳ 193,838.55
+05 Dec 2026	SAL26120003	SALES	Owed to vendor		৳ 1,890.00	৳ 191,738.55
+05 Dec 2026	RET26120001	RETURN	Restore commission to vendor		৳ 11,100.06	৳ 193,628.55
+05 Dec 2026	RET26120001	RETURN	Reverse product + VAT	৳ 108,824.10		৳ 204,728.61
+05 Dec 2026	SAL26120001	SALES	Owed to vendor		৳ 97,724.04	৳ 95,904.51
+12 Nov 2026	PAY26110001	PAYOUT	Clear vendor liability	৳ 202,898.55		৳ 193,628.55
+06 Oct 2026	SAL26100087	SALES	Owed to vendor		৳ 2,430.00	৳ -9,270.00
+06 Oct 2026	SAL26100087	SALES	Owed to vendor		৳ 2,430.00	৳ -6,840.00
+06 Oct 2026	SAL26100083	SALES	Owed to vendor		৳ 2,430.00	৳ -4,410.00
+06 Oct 2026	SAL26100083	SALES	Owed to vendor		৳ 2,430.00	৳ -1,980.00
+03 Oct 2026	RET26100197	RETURN	Restore commission to vendor		৳ 50.00	৳ 450.00
+03 Oct 2026	RET26100197	RETURN	Reverse product + VAT	৳ 500.00		৳ 500.00
+Opening: ৳ 0.00 · Total Debit: ৳ 318,312.65 · Total Credit: ৳ 221,463.14 · Closing: ৳ 96,849.51
+Prepared by
+Checked by
+Approved by
+Powered by FinixMart
+Page 1 of 1

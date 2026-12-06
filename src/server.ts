@@ -43,6 +43,8 @@ import { ChatSocket } from "./socket/chatSocket.ts";
 import { chatController } from "./controllers/chat.controller.ts";
 import courierRoutes from "./routes/courier.routes.ts";
 import courierWebhookRoutes from "./routes/courierWebhook.routes.ts";
+import { courierHubRouter } from "./modules/courier/courier-hub.routes.ts";
+import { courierSyncJobs } from "./modules/courier/sync/sync.jobs.ts";
 import { errorHandler } from "./middlewares/error.middleware.ts";
 import vendorstorage from "./routes/vendor-storage.routes.ts";
 import filemanger from "./routes/vendor.folder.routes.ts";
@@ -80,10 +82,13 @@ import PosRoutes from './routes/pos.routes.ts';
 import { posBillingCallbackRoutes, posSubscriptionAdminRoutes } from './routes/pos-billing.routes.ts';
 import { posSubscriptionJobs } from './modules/pos-subscription/pos-subscription.jobs.ts';
 import { createAdminSubscriptionRouter, createVendorSubscriptionRouter } from './modules/subscriptions/subscription.routes.ts';
+import { subscriptionCallbackRoutes } from './routes/subscription-billing.routes.ts';
 import { subscriptionJobs } from './modules/subscriptions/subscription.jobs.ts';
 import { createAdminPayoutRouter, createVendorPayoutRouter } from './modules/payouts/payout.routes.ts';
 import { payoutJobs } from './modules/payouts/payout.jobs.ts';
 import { vendorPerformanceJobs } from './modules/vendor-performance/performance.jobs.ts';
+import { commissionJobs } from './modules/commission/commission.jobs.ts';
+import { storageCleanupJobs } from './modules/vendor-storage/storage-cleanup.jobs.ts';
 import {
   vendorPerformanceRouter,
   adminVendorPerformanceRouter,
@@ -204,6 +209,9 @@ app.use("/api/notifications", notificationRoutes);
 app.use("/api/admin-fraud-providers", fraudProviderAdminRoutes);
 app.use("/api/payout", payoutRoutes);
 app.use("/api/shippingapi",shippingApi);
+// Courier Integration Hub (Phase 1). Must be mounted before /api/courier so
+// Express matches the more specific prefix first.
+app.use("/api/courier/hub", courierHubRouter);
 app.use("/api/courier", courierRoutes);
 // 1C-11 (B3): canonical provider webhook surface (signature/token verified —
 // mounted outside any application auth; providers do not use app JWTs).
@@ -237,6 +245,7 @@ app.use('/api/pos',                PosRoutes);
 app.use('/api/pos-billing',        posBillingCallbackRoutes);
 app.use('/api/admin/pos-subscriptions', posSubscriptionAdminRoutes);
 // Dynamic plans + features (docs/subscription-payout-audit.md) and scheduled vendor payouts on the ledger.
+app.use('/api/subscription-billing', subscriptionCallbackRoutes);
 app.use('/api/admin/subscriptions', createAdminSubscriptionRouter());
 app.use('/api/vendor/subscription', createVendorSubscriptionRouter());
 app.use('/api/admin/payouts', createAdminPayoutRouter());
@@ -281,6 +290,12 @@ await startJobRunner((runner) => {
   for (const job of payoutJobs()) runner.register(job);
   for (const job of agentCommissionJobs()) runner.register(job);
   for (const job of vendorPerformanceJobs()) runner.register(job);
+  for (const job of commissionJobs()) runner.register(job);
+  // Image lifecycle: retry R2 deletions that were not confirmed on first try.
+  for (const job of storageCleanupJobs()) runner.register(job);
+  // Courier Hub: scheduled location sync is retired — sync is admin-initiated
+  // so the SANDBOX/PRODUCTION environment always comes from the UI switch.
+  for (const job of courierSyncJobs()) runner.register(job);
 });
 
 // 1C-11: central error handler must be mounted AFTER all routes — Express'

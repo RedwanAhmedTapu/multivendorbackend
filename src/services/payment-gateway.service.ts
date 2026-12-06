@@ -19,13 +19,16 @@ import { postEvent0aForConfirmedPayment } from "./order-accounting.service.ts";
 import { epsService } from "./eps.service.ts";
 import { paystationService } from "./paystation.service.ts";
 import { reconciliationOf, recordGatewayReport } from "./payment-reconciliation.ts";
-import { settleVerifiedPayment, stockHoldMeta } from "./payment-settlement.ts";
+import { settleVerifiedPayment, stockHoldMeta, parseGatewayTimestamp } from "./payment-settlement.ts";
 
 const prisma = new PrismaClient();
 /** Test seam (same pattern as payment.service's paymentServiceDb): lets DB-free tests stub this client. */
 export const paymentGatewayDb = prisma;
 
 const ENVIRONMENT = process.env.NODE_ENV === "production" ? "PRODUCTION" : "SANDBOX";
+
+/** Minimum gap between gateway re-verification calls for one payment (result-page polling). */
+const GATEWAY_RECHECK_MIN_INTERVAL_MS = 20_000;
 
 // Statuses that mean "money was already received" — used to keep callbacks/IPNs idempotent.
 const PAID_STATES: PaymentStatus[] = [PaymentStatus.PAID, PaymentStatus.PARTIALLY_REFUNDED, PaymentStatus.REFUNDED];
@@ -322,6 +325,9 @@ export class PaymentGatewayService {
         orderId: payment.orderId,
         paymentId: payment.id,
         amount: payment.amount,
+        completedAt: parseGatewayTimestamp(
+          (result.raw as any)?.data?.trx_date ?? (result.raw as any)?.data?.payment_date ?? (result.raw as any)?.trx_date,
+        ),
         gateway: "PAYSTATION",
         gatewayRef: result.trxId ?? invoiceNumber,
         unappliedMeta: paystationMeta,
@@ -367,6 +373,65 @@ export class PaymentGatewayService {
     return this.syncPaystationPayment(payment, hint.toLowerCase());
   }
 
+  /**
+   * Resolve OUR transaction id (SSLCommerz tranId / EPS merchantTransactionId
+   * / PayStation invoiceNumber) from whatever a gateway's browser redirect
+   * actually carried. Param names differ per gateway and casing is not
+   * guaranteed, so match keys case-insensitively; when a gateway echoes only
+   * its OWN transaction id (EPS's UUID TransactionId) resolve it through
+   * Payment.meta.epsTransactionId. Returns null when nothing maps.
+   */
+  async resolveCallbackTransactionId(params: Record<string, unknown>): Promise<string | null> {
+    const flat = new Map<string, string>();
+    for (const [key, value] of Object.entries(params ?? {})) {
+      if (typeof value === "string" && value.trim()) flat.set(key.toLowerCase(), value.trim());
+      else if (Array.isArray(value) && typeof value[0] === "string") flat.set(key.toLowerCase(), value[0]);
+    }
+    const OUR_KEYS = ["tran_id", "merchanttransactionid", "invoice_number", "invoicenumber", "invoice_no", "trns_id"];
+    for (const key of OUR_KEYS) {
+      const v = flat.get(key);
+      if (v) return v;
+    }
+    // Fallback: a bare gateway-side id — EPS's TransactionId is a UUID we
+    // stored in meta.epsTransactionId at initiation.
+    for (const v of flat.values()) {
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) {
+        const payment = await findGatewayPayment(PaymentMethod.EPS, "epsTransactionId", v);
+        const merchantTransactionId = (payment?.meta as any)?.merchantTransactionId;
+        if (merchantTransactionId) return String(merchantTransactionId);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Re-verify a still-PENDING EPS payment against the gateway. Called from
+   * the customer result endpoint while it polls: covers the case where the
+   * success callback arrived while EPS was still finalising the transaction,
+   * or its verify call failed transiently — without this the payment would
+   * sit PENDING forever and the customer would keep seeing "not completed".
+   * Throttled per payment via meta.gatewayRecheckAt so polling can't hammer
+   * the EPS API. SSLCommerz is skipped: its validation needs the val_id only
+   * the callback/IPN carries.
+   */
+  async reverifyPendingGatewayPayment(transactionId: string): Promise<void> {
+    const payment = await prisma.payment.findFirst({
+      where: { method: PaymentMethod.EPS, meta: { path: ["merchantTransactionId"], equals: transactionId } },
+    });
+    if (!payment || payment.status !== PaymentStatus.PENDING) return;
+
+    const meta = (payment.meta ?? {}) as Record<string, any>;
+    const last = Date.parse(String(meta.gatewayRecheckAt ?? ""));
+    if (Number.isFinite(last) && Date.now() - last < GATEWAY_RECHECK_MIN_INTERVAL_MS) return;
+    await prisma.payment.update({
+      where: { id: payment.id },
+      data: { meta: { ...meta, gatewayRecheckAt: new Date().toISOString() } as any },
+    });
+    // Throws on gateway errors / verified final failure — the caller
+    // swallows it; a verified failure already marked the row FAILED.
+    await this.verifyAndConfirmByTransactionId(transactionId);
+  }
+
   // -------------------- VERIFY / CONFIRM (IPN + callbacks) --------------------
 
   /**
@@ -409,25 +474,77 @@ export class PaymentGatewayService {
 
     const result = await epsService.checkTransactionStatus(epsPayment.paymentProvider, credential as any, transactionId);
 
-    if (result.status !== "Success") {
+    // EPS status contract: only an explicit final state may change the row.
+    // "Success" settles; verified final failures mark FAILED. Everything else
+    // — pending / processing / in-progress / unrecognised values such as a
+    // non-final "Payment Not Completed" report — leaves the payment PENDING
+    // so a later callback or IPN can still verify it (the result screen keeps
+    // polling the persisted state).
+    const epsStatus = String(result?.status ?? "").trim();
+    const normalized = epsStatus.toLowerCase();
+    const EPS_FINAL_FAILURE = new Set(["failed", "fail", "cancelled", "canceled", "cancel"]);
+    if (normalized !== "success" && !EPS_FINAL_FAILURE.has(normalized)) {
+      return epsPayment;
+    }
+    if (EPS_FINAL_FAILURE.has(normalized)) {
       await prisma.payment.update({
         where: { id: epsPayment.id },
-        data: { status: PaymentStatus.FAILED, meta: { ...(epsPayment.meta as any), epsStatus: result.status } },
+        data: { status: PaymentStatus.FAILED, meta: { ...(epsPayment.meta as any), epsStatus } },
       });
-      throw new Error(`EPS payment not successful (status: ${result.status})`);
+      throw new Error(`EPS payment not successful (status: ${epsStatus})`);
+    }
+
+    // Verified Success — check the amount the gateway reports for THIS
+    // merchantTransactionId against what the order was charged (same
+    // under-payment rule PayStation applies). A mismatch is flagged on the
+    // row and rejected; the payment stays PENDING for reconciliation review.
+    const expectedAmount = Number(epsPayment.amount);
+    const reportedAmount = Number(result.totalAmount);
+    const reportedCurrency = String(result.raw?.Currency ?? result.raw?.currency ?? "").trim();
+    if (reportedCurrency && reportedCurrency.toUpperCase() !== "BDT") {
+      await prisma.payment.update({
+        where: { id: epsPayment.id },
+        data: { meta: { ...(epsPayment.meta as any), epsStatus, epsCurrencyMismatch: reportedCurrency } },
+      });
+      throw new Error(`EPS currency mismatch: expected BDT, gateway reports ${reportedCurrency}`);
+    }
+    if (!Number.isFinite(reportedAmount)) {
+      // EPS didn't report a verifiable amount — fail closed rather than
+      // settle an unverified sum (same posture as the SSLCommerz validator).
+      await prisma.payment.update({
+        where: { id: epsPayment.id },
+        data: { meta: { ...(epsPayment.meta as any), epsStatus, epsAmountUnverified: result.totalAmount ?? null } },
+      });
+      throw new Error("EPS payment amount could not be verified");
+    }
+    if (reportedAmount + 0.01 < expectedAmount) {
+      await prisma.payment.update({
+        where: { id: epsPayment.id },
+        data: {
+          meta: {
+            ...(epsPayment.meta as any),
+            epsStatus,
+            epsAmountMismatch: { expected: expectedAmount, reported: reportedAmount },
+          },
+        },
+      });
+      throw new Error(`EPS amount mismatch: expected ${expectedAmount}, gateway reports ${result.totalAmount}`);
     }
 
     // Phase 6: settled under the order lock (payment-settlement.ts); the payment
     // is marked PAID only when it is applied — otherwise the verified money is
     // recorded for reconciliation and the order is left untouched.
-    const epsMeta = { ...((epsPayment.meta as Record<string, unknown> | null) ?? {}), epsStatus: result.status, epsRaw: result.raw };
+    // completedAt feeds the 30-minute payment window: only a timezone-explicit
+    // gateway timestamp is used (see parseGatewayTimestamp).
+    const epsMeta = { ...((epsPayment.meta as Record<string, unknown> | null) ?? {}), epsStatus, epsAmount: result.totalAmount, epsRaw: result.raw };
     await settleVerifiedPayment(prisma, {
       orderId: epsPayment.orderId,
       paymentId: epsPayment.id,
       amount: epsPayment.amount,
+      completedAt: parseGatewayTimestamp(result.transactionDate),
       gateway: "EPS",
       gatewayRef: transactionId,
-      unappliedMeta: { epsStatus: result.status, epsRaw: result.raw },
+      unappliedMeta: { epsStatus, epsAmount: result.totalAmount, epsRaw: result.raw },
       holdAuditData: { merchantTransactionId: transactionId },
       // Phase 6: EPS never posted Event 0a, so delivery / refunds later released
       // escrow that was never booked. It now posts exactly what PayStation posts
@@ -492,13 +609,14 @@ export class PaymentGatewayService {
         gatewayStatus = null;
       }
     }
-    if (gatewayStatus === "Success") return this.verifyAndConfirmByTransactionId(transactionId);
-    if (gatewayStatus === "Failed" || gatewayStatus === "Cancelled") {
+    const gs = String(gatewayStatus ?? "").trim().toLowerCase();
+    if (gs === "success") return this.verifyAndConfirmByTransactionId(transactionId);
+    if (["failed", "fail", "cancelled", "canceled", "cancel"].includes(gs)) {
       return prisma.payment.update({
         where: { id: epsPayment.id },
         data: {
           status: PaymentStatus.FAILED,
-          meta: { ...(epsPayment.meta as any), epsStatus: gatewayStatus, epsOutcome: gatewayStatus === "Cancelled" ? "CANCELLED" : "FAILED" },
+          meta: { ...(epsPayment.meta as any), epsStatus: gatewayStatus, epsOutcome: gs.startsWith("cancel") ? "CANCELLED" : "FAILED" },
         },
       });
     }

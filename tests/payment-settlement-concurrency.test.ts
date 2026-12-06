@@ -136,7 +136,7 @@ function install(w: World, opts: { failAccountingOnce?: boolean } = {}) {
   });
   set(sharedDb.user, "findFirst", async () => ({ id: "U_SYSTEM" }));
   set(paystationService, "checkTransactionStatus", async () => (await tick(), { status: "success", paymentAmount: 1500, trxId: "TRX_PS", paymentMethod: "bkash", raw: {} }));
-  set(epsService, "checkTransactionStatus", async () => (await tick(), { status: "Success", raw: {} }));
+  set(epsService, "checkTransactionStatus", async () => (await tick(), { status: "Success", totalAmount: "1500", transactionDate: "2026-01-01T10:05:00Z", raw: {} }));
   return { restore: () => restores.reverse().forEach((r) => r()) };
 }
 const ssl = () => paymentService.confirmPayment("T_SSL", VALID("T_SSL") as any);

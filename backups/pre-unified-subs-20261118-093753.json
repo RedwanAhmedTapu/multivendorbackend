@@ -1,0 +1,561 @@
+{
+  "takenAt": "2026-11-18T09:37:53.719Z",
+  "database": "postgres@supabase",
+  "tables": {
+    "subscription_features": [
+      {
+        "id": "cmwaz2l0q0019kg1rvc4o8xc1",
+        "key": "pos",
+        "name": "POS",
+        "description": null,
+        "icon": null,
+        "color": null,
+        "category": "Sales",
+        "limitDefs": [],
+        "enforced": false,
+        "isActive": true,
+        "sortOrder": 0,
+        "createdById": "cmiu7ije70003h9ea46q23qsy",
+        "createdAt": "2026-11-10T17:36:53.739Z",
+        "updatedAt": "2026-11-10T17:36:53.739Z"
+      },
+      {
+        "id": "cmwaz6nqs001qkg1r6ulnru7t",
+        "key": "accounting",
+        "name": "Accounting",
+        "description": null,
+        "icon": null,
+        "color": null,
+        "category": "Accounting",
+        "limitDefs": [],
+        "enforced": false,
+        "isActive": true,
+        "sortOrder": 0,
+        "createdById": "cmiu7ije70003h9ea46q23qsy",
+        "createdAt": "2026-11-10T17:40:03.892Z",
+        "updatedAt": "2026-11-10T17:40:03.892Z"
+      },
+      {
+        "id": "cmwaz9gvb001tkg1rppsrg1y9",
+        "key": "virtual_try_on",
+        "name": "Virtual Try On",
+        "description": null,
+        "icon": null,
+        "color": null,
+        "category": "AI Service",
+        "limitDefs": [
+          {
+            "key": "monthly",
+            "type": "number",
+            "unit": "20",
+            "label": "Monthly",
+            "period": "MONTH"
+          },
+          {
+            "key": "monthly_1",
+            "type": "number",
+            "unit": "50",
+            "label": "Monthly-1",
+            "period": "MONTH"
+          },
+          {
+            "key": "monthly_2",
+            "type": "number",
+            "unit": "100",
+            "label": "Monthly-2",
+            "period": "MONTH"
+          }
+        ],
+        "enforced": false,
+        "isActive": true,
+        "sortOrder": 0,
+        "createdById": "cmiu7ije70003h9ea46q23qsy",
+        "createdAt": "2026-11-10T17:42:14.951Z",
+        "updatedAt": "2026-11-10T17:42:14.951Z"
+      },
+      {
+        "id": "cmwazc82j001wkg1r44rulw28",
+        "key": "email",
+        "name": "Email",
+        "description": null,
+        "icon": null,
+        "color": null,
+        "category": "Sales",
+        "limitDefs": [
+          {
+            "key": "tier_1",
+            "type": "number",
+            "unit": "1000",
+            "label": "Tier-1",
+            "period": "MONTH"
+          },
+          {
+            "key": "tier_2",
+            "type": "number",
+            "unit": "3000",
+            "label": "Tier-2",
+            "period": "MONTH"
+          },
+          {
+            "key": "tier_3",
+            "type": "number",
+            "unit": "5000",
+            "label": "Tier-3",
+            "period": "MONTH"
+          },
+          {
+            "key": "tier_4",
+            "type": "number",
+            "unit": "10000",
+            "label": "Tier-4",
+            "period": "MONTH"
+          },
+          {
+            "key": "custom",
+            "type": "number",
+            "unit": "custom",
+            "label": "Custom",
+            "period": "MONTH"
+          }
+        ],
+        "enforced": false,
+        "isActive": true,
+        "sortOrder": 0,
+        "createdById": "cmiu7ije70003h9ea46q23qsy",
+        "createdAt": "2026-11-10T17:44:23.516Z",
+        "updatedAt": "2026-11-10T17:44:23.516Z"
+      },
+      {
+        "id": "cmwazf1h7001zkg1rrfezskn0",
+        "key": "sms",
+        "name": "SMS",
+        "description": "Non-Masking sms rate .40 paisa\nMasking SMS Rate .50 paisa",
+        "icon": null,
+        "color": null,
+        "category": "Marketing",
+        "limitDefs": [],
+        "enforced": false,
+        "isActive": true,
+        "sortOrder": 0,
+        "createdById": "cmiu7ije70003h9ea46q23qsy",
+        "createdAt": "2026-11-10T17:46:34.939Z",
+        "updatedAt": "2026-11-10T17:46:34.939Z"
+      }
+    ],
+    "subscription_cycles": [
+      {
+        "id": "cmwaz2u93001ckg1r14n2hd7k",
+        "key": "montly",
+        "name": "Montly",
+        "months": 1,
+        "isActive": true,
+        "sortOrder": 0,
+        "createdAt": "2026-11-10T17:37:05.704Z",
+        "updatedAt": "2026-11-10T17:37:05.704Z"
+      },
+      {
+        "id": "cmwaz364k001fkg1rafsmwoup",
+        "key": "half_yearly",
+        "name": "Half-Yearly",
+        "months": 6,
+        "isActive": true,
+        "sortOrder": 1,
+        "createdAt": "2026-11-10T17:37:21.092Z",
+        "updatedAt": "2026-11-10T17:37:21.092Z"
+      },
+      {
+        "id": "cmwaz3xwe001lkg1r05nx9d9m",
+        "key": "quarterly",
+        "name": "Quarterly",
+        "months": 3,
+        "isActive": true,
+        "sortOrder": 1,
+        "createdAt": "2026-11-10T17:37:57.087Z",
+        "updatedAt": "2026-11-10T17:37:57.087Z"
+      },
+      {
+        "id": "cmwaz3eyv001ikg1ri2ojouzq",
+        "key": "yearly",
+        "name": "Yearly",
+        "months": 12,
+        "isActive": true,
+        "sortOrder": 3,
+        "createdAt": "2026-11-10T17:37:32.551Z",
+        "updatedAt": "2026-11-10T17:38:06.327Z"
+      }
+    ],
+    "subscription_packages": [
+      {
+        "id": "cmwaz1s2x0012kg1rxvihzfob",
+        "name": "Free Plan",
+        "slug": "free-plan",
+        "description": null,
+        "icon": null,
+        "color": null,
+        "displayOrder": 0,
+        "status": "DRAFT",
+        "visibility": "PUBLIC",
+        "isPopular": false,
+        "trialDays": 180,
+        "createdById": "cmiu7ije70003h9ea46q23qsy",
+        "createdAt": "2026-11-10T17:36:16.233Z",
+        "updatedAt": "2026-11-10T17:48:03.294Z"
+      },
+      {
+        "id": "cmwazhcq4002akg1rkwfksrdo",
+        "name": "Starter",
+        "slug": "starter",
+        "description": null,
+        "icon": null,
+        "color": null,
+        "displayOrder": 0,
+        "status": "PUBLISHED",
+        "visibility": "PUBLIC",
+        "isPopular": false,
+        "trialDays": null,
+        "createdById": "cmiu7ije70003h9ea46q23qsy",
+        "createdAt": "2026-11-10T17:48:22.828Z",
+        "updatedAt": "2026-11-18T04:54:11.380Z"
+      }
+    ],
+    "subscription_package_features": [
+      {
+        "id": "cmwazfxnh0023kg1r4tuhfr26",
+        "packageId": "cmwaz1s2x0012kg1rxvihzfob",
+        "featureId": "cmwaz2l0q0019kg1rvc4o8xc1",
+        "enabled": true,
+        "config": {}
+      },
+      {
+        "id": "cmwaziaj8002ekg1rt4fkfnkg",
+        "packageId": "cmwazhcq4002akg1rkwfksrdo",
+        "featureId": "cmwaz2l0q0019kg1rvc4o8xc1",
+        "enabled": true,
+        "config": {}
+      },
+      {
+        "id": "cmwazial4002gkg1rsmhk8sq1",
+        "packageId": "cmwazhcq4002akg1rkwfksrdo",
+        "featureId": "cmwaz6nqs001qkg1r6ulnru7t",
+        "enabled": true,
+        "config": {}
+      }
+    ],
+    "subscription_package_prices": [
+      {
+        "id": "cmwazjuwg002kkg1r8skjh2np",
+        "packageId": "cmwazhcq4002akg1rkwfksrdo",
+        "cycleId": "cmwaz2u93001ckg1r14n2hd7k",
+        "price": "500",
+        "promoPrice": null,
+        "discountPercent": null,
+        "isActive": true,
+        "createdAt": "2026-11-10T17:50:19.696Z",
+        "updatedAt": "2026-11-10T17:50:19.696Z"
+      },
+      {
+        "id": "cmwazjv05002mkg1r1mtue056",
+        "packageId": "cmwazhcq4002akg1rkwfksrdo",
+        "cycleId": "cmwaz3xwe001lkg1r05nx9d9m",
+        "price": "1400",
+        "promoPrice": null,
+        "discountPercent": null,
+        "isActive": true,
+        "createdAt": "2026-11-10T17:50:19.829Z",
+        "updatedAt": "2026-11-10T17:50:19.829Z"
+      },
+      {
+        "id": "cmwazjv1w002okg1rxlxp3cgi",
+        "packageId": "cmwazhcq4002akg1rkwfksrdo",
+        "cycleId": "cmwaz364k001fkg1rafsmwoup",
+        "price": "2700",
+        "promoPrice": null,
+        "discountPercent": null,
+        "isActive": true,
+        "createdAt": "2026-11-10T17:50:19.893Z",
+        "updatedAt": "2026-11-10T17:50:19.893Z"
+      },
+      {
+        "id": "cmwazjv3n002qkg1r5dy7knp2",
+        "packageId": "cmwazhcq4002akg1rkwfksrdo",
+        "cycleId": "cmwaz3eyv001ikg1ri2ojouzq",
+        "price": "5500",
+        "promoPrice": null,
+        "discountPercent": null,
+        "isActive": true,
+        "createdAt": "2026-11-10T17:50:19.955Z",
+        "updatedAt": "2026-11-10T17:50:19.955Z"
+      }
+    ],
+    "vendor_subscriptions": [
+      {
+        "id": "cmwlr25830001o0842c703hio",
+        "vendorId": "cmiu7fdrq0000h9eafdh98xru",
+        "planType": "FREE",
+        "isActive": true,
+        "createdAt": "2026-11-18T06:38:04.274Z",
+        "updatedAt": "2026-11-18T07:09:42.492Z",
+        "amountPaid": "1400",
+        "autoRenew": false,
+        "cancelledAt": null,
+        "currency": "BDT",
+        "cycleId": "cmwaz3xwe001lkg1r05nx9d9m",
+        "expiresAt": "2027-03-18T06:38:03.447Z",
+        "graceDays": null,
+        "offerId": null,
+        "packageId": "cmwazhcq4002akg1rkwfksrdo",
+        "previousPackageId": null,
+        "reminderSentFor": null,
+        "source": "PAID",
+        "startedAt": "2026-11-18T06:38:03.447Z",
+        "status": "ACTIVE",
+        "suspendedReason": null,
+        "version": 2
+      }
+    ],
+    "subscription_payments": [
+      {
+        "id": "cmwlof5vm000bo0cosbi2b3h5",
+        "vendorId": "cmiu7fdrq0000h9eafdh98xru",
+        "packageId": "cmwazhcq4002akg1rkwfksrdo",
+        "cycleId": "cmwaz3eyv001ikg1ri2ojouzq",
+        "amount": "5500",
+        "listAmount": "5500",
+        "currency": "BDT",
+        "status": "PENDING",
+        "method": "BKASH",
+        "reference": null,
+        "offerId": null,
+        "idempotencyKey": "REQ:cmiu7fdrq0000h9eafdh98xru:f4667832-fd1d-4f04-8ea4-4f77ebd80302",
+        "periodStart": null,
+        "periodEnd": null,
+        "recordedById": null,
+        "note": null,
+        "createdAt": "2026-11-18T05:24:12.800Z",
+        "updatedAt": "2026-11-18T05:24:12.800Z"
+      },
+      {
+        "id": "cmwlpq6j20001o0ig5vkaaivc",
+        "vendorId": "cmiu7fdrq0000h9eafdh98xru",
+        "packageId": "cmwazhcq4002akg1rkwfksrdo",
+        "cycleId": "cmwaz2u93001ckg1r14n2hd7k",
+        "amount": "500",
+        "listAmount": "500",
+        "currency": "BDT",
+        "status": "FAILED",
+        "method": "EPS",
+        "reference": "1794981645585520331",
+        "offerId": null,
+        "idempotencyKey": "CHECKOUT:cmiu7fdrq0000h9eafdh98xru:e6c12db2-86e2-4cba-89d7-8fe444367b1d",
+        "periodStart": null,
+        "periodEnd": null,
+        "recordedById": null,
+        "note": "Gateway start failed: EPS GetToken failed: Invalid URL",
+        "createdAt": "2026-11-18T06:00:46.474Z",
+        "updatedAt": "2026-11-18T06:00:46.759Z"
+      },
+      {
+        "id": "cmwlpqy1u0003o0igbkv7iv6l",
+        "vendorId": "cmiu7fdrq0000h9eafdh98xru",
+        "packageId": "cmwazhcq4002akg1rkwfksrdo",
+        "cycleId": "cmwaz2u93001ckg1r14n2hd7k",
+        "amount": "500",
+        "listAmount": "500",
+        "currency": "BDT",
+        "status": "FAILED",
+        "method": "EPS",
+        "reference": "1794981681574881783",
+        "offerId": null,
+        "idempotencyKey": "CHECKOUT:cmiu7fdrq0000h9eafdh98xru:47765dc0-d557-40db-821f-c15e483837a8",
+        "periodStart": null,
+        "periodEnd": null,
+        "recordedById": null,
+        "note": "Gateway start failed: EPS GetToken failed: Invalid URL",
+        "createdAt": "2026-11-18T06:01:22.146Z",
+        "updatedAt": "2026-11-18T06:01:22.362Z"
+      },
+      {
+        "id": "cmwlq6j930001o04onmby6428",
+        "vendorId": "cmiu7fdrq0000h9eafdh98xru",
+        "packageId": "cmwazhcq4002akg1rkwfksrdo",
+        "cycleId": "cmwaz2u93001ckg1r14n2hd7k",
+        "amount": "500",
+        "listAmount": "500",
+        "currency": "BDT",
+        "status": "CANCELLED",
+        "method": "EPS",
+        "reference": "1794982408646304715",
+        "offerId": null,
+        "idempotencyKey": "CHECKOUT:cmiu7fdrq0000h9eafdh98xru:df07701f-b205-4e0e-ab81-07b073d94cdf",
+        "periodStart": null,
+        "periodEnd": null,
+        "recordedById": null,
+        "note": "CANCELLED: jjjjjm",
+        "createdAt": "2026-11-18T06:13:29.460Z",
+        "updatedAt": "2026-11-18T06:24:29.605Z"
+      },
+      {
+        "id": "cmwlq7ra50003o04ot78mgjtr",
+        "vendorId": "cmiu7fdrq0000h9eafdh98xru",
+        "packageId": "cmwazhcq4002akg1rkwfksrdo",
+        "cycleId": "cmwaz2u93001ckg1r14n2hd7k",
+        "amount": "500",
+        "listAmount": "500",
+        "currency": "BDT",
+        "status": "REFUNDED",
+        "method": "EPS",
+        "reference": "1794982465979585292",
+        "offerId": null,
+        "idempotencyKey": "CHECKOUT:cmiu7fdrq0000h9eafdh98xru:dfdfe48e-d43f-4cf3-a2b4-f795f329b07e",
+        "periodStart": "2026-11-18T06:38:03.447Z",
+        "periodEnd": "2026-12-18T06:38:03.447Z",
+        "recordedById": null,
+        "note": "Verified by EPS (BKash) · REFUNDED: test",
+        "createdAt": "2026-11-18T06:14:26.525Z",
+        "updatedAt": "2026-11-18T07:02:05.278Z"
+      },
+      {
+        "id": "cmwls6td7000co084ri49dbl1",
+        "vendorId": "cmiu7fdrq0000h9eafdh98xru",
+        "packageId": "cmwazhcq4002akg1rkwfksrdo",
+        "cycleId": "cmwaz3xwe001lkg1r05nx9d9m",
+        "amount": "1400",
+        "listAmount": "1400",
+        "currency": "BDT",
+        "status": "PAID",
+        "method": "BKASH",
+        "reference": "test",
+        "offerId": null,
+        "idempotencyKey": "subpay-21c6fba2-77b0-4f63-821b-bdbced9b1df1",
+        "periodStart": "2026-12-18T06:38:03.447Z",
+        "periodEnd": "2027-03-18T06:38:03.447Z",
+        "recordedById": "cmiu7ije70003h9ea46q23qsy",
+        "note": null,
+        "createdAt": "2026-11-18T07:09:41.803Z",
+        "updatedAt": "2026-11-18T07:09:42.349Z"
+      }
+    ],
+    "vendor_feature_usage": [],
+    "vendor_subscription_offers": [],
+    "pos_plans": [
+      {
+        "id": "cmvjz4uzk000ao03g7r2w7bum",
+        "code": "MONTHLY",
+        "name": "POS(MONTH)",
+        "description": null,
+        "price": "500",
+        "currency": "BDT",
+        "durationDays": 30,
+        "isActive": true,
+        "sortOrder": 0,
+        "createdAt": "2026-10-22T20:08:53.216Z",
+        "updatedAt": "2026-10-22T20:08:53.216Z"
+      }
+    ],
+    "pos_subscriptions": [
+      {
+        "id": "cmvjzc14r000eo03gbs114sl9",
+        "vendorId": "cmiu7fdrq0000h9eafdh98xru",
+        "plan": "TRIAL",
+        "status": "ACTIVE",
+        "startedAt": "2026-10-22T20:14:27.764Z",
+        "expiresAt": "2026-12-02T17:34:25.094Z",
+        "autoRenew": false,
+        "price": null,
+        "billingCycle": null,
+        "lastPaymentAt": null,
+        "createdAt": "2026-10-22T20:14:27.770Z",
+        "updatedAt": "2026-11-02T17:34:25.097Z",
+        "planId": null,
+        "reminderSentFor": null,
+        "source": "COMPLIMENTARY",
+        "suspendedAt": null,
+        "suspendedReason": null,
+        "version": 2
+      }
+    ],
+    "pos_subscription_periods": [
+      {
+        "id": "cmvjzc18i000go03g0k6vfpij",
+        "subscriptionId": "cmvjzc14r000eo03gbs114sl9",
+        "vendorId": "cmiu7fdrq0000h9eafdh98xru",
+        "kind": "GRANT",
+        "previousStatus": null,
+        "newStatus": "ACTIVE",
+        "previousExpiresAt": null,
+        "newExpiresAt": "2026-10-30T17:59:59.999Z",
+        "planId": null,
+        "paymentId": null,
+        "actorUserId": "cmiu7ije70003h9ea46q23qsy",
+        "actorRole": "ADMIN",
+        "reason": "test",
+        "meta": {
+          "openEnded": false
+        },
+        "createdAt": "2026-10-22T20:14:27.907Z"
+      },
+      {
+        "id": "cmvzjgldb0007o0j4r9qdw80t",
+        "subscriptionId": "cmvjzc14r000eo03gbs114sl9",
+        "vendorId": "cmiu7fdrq0000h9eafdh98xru",
+        "kind": "EXTEND",
+        "previousStatus": "ACTIVE",
+        "newStatus": "ACTIVE",
+        "previousExpiresAt": "2026-10-30T17:59:59.999Z",
+        "newExpiresAt": "2026-12-02T17:34:25.094Z",
+        "planId": null,
+        "paymentId": null,
+        "actorUserId": "cmiu7ije70003h9ea46q23qsy",
+        "actorRole": "ADMIN",
+        "reason": "test",
+        "meta": {
+          "days": 30
+        },
+        "createdAt": "2026-11-02T17:34:25.583Z"
+      }
+    ],
+    "pos_trial_grants": [],
+    "pos_subscription_payments": [
+      {
+        "id": "cmvjzvkol000ko03gxpql9gmj",
+        "vendorId": "cmiu7fdrq0000h9eafdh98xru",
+        "planId": "cmvjz4uzk000ao03g7r2w7bum",
+        "amount": "500",
+        "currency": "BDT",
+        "durationDays": 30,
+        "status": "PENDING",
+        "gateway": "EPS",
+        "paymentProviderId": "eps",
+        "tranId": "1792700979567051265",
+        "gatewayRef": null,
+        "initiatedByUserId": "cmiu7fduh0002h9ea78y4acau",
+        "verifiedAt": null,
+        "appliedAt": null,
+        "failureReason": null,
+        "verification": null,
+        "createdAt": "2026-10-22T20:29:39.570Z",
+        "updatedAt": "2026-10-22T20:29:39.570Z"
+      },
+      {
+        "id": "cmvl8zvpa0003o0owa28fkj4w",
+        "vendorId": "cmiu7fdrq0000h9eafdh98xru",
+        "planId": "cmvjz4uzk000ao03g7r2w7bum",
+        "amount": "500",
+        "currency": "BDT",
+        "durationDays": 30,
+        "status": "PENDING",
+        "gateway": "EPS",
+        "paymentProviderId": "eps",
+        "tranId": "1792776763177235917",
+        "gatewayRef": null,
+        "initiatedByUserId": "cmiu7fduh0002h9ea78y4acau",
+        "verifiedAt": null,
+        "appliedAt": null,
+        "failureReason": null,
+        "verification": null,
+        "createdAt": "2026-10-23T17:32:43.193Z",
+        "updatedAt": "2026-10-23T17:32:43.193Z"
+      }
+    ]
+  }
+}

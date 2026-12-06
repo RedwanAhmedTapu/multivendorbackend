@@ -1,6 +1,7 @@
 import {PrismaClient ,PayoutStatus, OrderStatus, PaymentStatus } from '@prisma/client';
 import axios from 'axios';
 import { sslcommerzConfig } from '../config/courier.ts';
+import { legacyPayoutFlowEnabled, legacyPayoutOrderRewriteEnabled } from '../config/payout-flags.ts';
 
 
 const prisma=new PrismaClient();
@@ -26,7 +27,9 @@ function payoutsDisabled(): void {
 
 export class PayoutService {
   async processVendorPayouts(vendorId: string, period: string = 'weekly') {
-    payoutsDisabled(); // Phase 4 (D2)
+    // Legacy flow is off unless LEGACY_PAYOUT_ORDER_REWRITE is on and the new
+    // batch module (PAYOUT_BATCH_ENABLED) has not taken over. Both default off.
+    if (!legacyPayoutFlowEnabled()) payoutsDisabled();
     // Get all delivered orders for the vendor in the period
     const orders = await prisma.order.findMany({
       where: {
@@ -72,11 +75,15 @@ export class PayoutService {
       totalAmount += productAmount;
       totalCommission += commission;
 
-      // Mark orders as processed for payout
-      await prisma.order.update({
-        where: { id: order.id },
-        data: { status: OrderStatus.REFUNDED } // Or create a new status like PROCESSED_FOR_PAYOUT
-      });
+      // Destructive legacy step, kept but never run by default: rewriting a
+      // DELIVERED order to REFUNDED is not a payout and loses order history.
+      // Only LEGACY_PAYOUT_ORDER_REWRITE=1 executes it.
+      if (legacyPayoutOrderRewriteEnabled()) {
+        await prisma.order.update({
+          where: { id: order.id },
+          data: { status: OrderStatus.REFUNDED } // Or create a new status like PROCESSED_FOR_PAYOUT
+        });
+      }
     }
 
     const payoutAmount = totalAmount - totalCommission;

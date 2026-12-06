@@ -16,6 +16,7 @@ import {
   clampPercent,
   CommissionConfigError,
   percentToFraction,
+  resolveCommissionBreakdown,
   resolveCommissionRateDecimal,
   resolveCommissionRateFraction,
   resolveVendorCommissionPercent,
@@ -59,7 +60,7 @@ test("percent helpers: 2dp half-up, 0–100 guard, one percent→fraction conver
   assert.throws(() => assertPercent("abc"), CommissionConfigError);
 });
 
-test("resolution priority: GLOBAL → CATEGORY (ancestor) → BADGE → BADGE_CATEGORY → VENDOR → VENDOR_CATEGORY", async () => {
+test("resolution priority: GLOBAL → CATEGORY (ancestor) → BADGE discount → BADGE_CATEGORY discount → VENDOR → VENDOR_CATEGORY", async () => {
   // 1. GLOBAL_DEFAULT
   let resolved = await resolveVendorCommissionPercent("V2", "SMART");
   assert.equal(resolved.source, "GLOBAL_DEFAULT");
@@ -71,23 +72,33 @@ test("resolution priority: GLOBAL → CATEGORY (ancestor) → BADGE → BADGE_CA
   assert.equal(resolved.source, "CATEGORY");
   assert.equal(resolved.rate, 12);
 
-  // 3. BADGE (V1 is assigned to B1, base 15)
+  // 3. BADGE: V1 is assigned to B1 (5-point discount off the category base)
   resolved = await resolveVendorCommissionPercent("V1", "SMART");
   assert.equal(resolved.source, "BADGE");
-  assert.equal(resolved.rate, 15);
+  assert.equal(resolved.rate, 7);
   assert.equal(resolved.badgeId, "B1");
+  assert.equal(resolved.breakdown?.baseRate, 12);
+  assert.equal(resolved.breakdown?.badgeDiscount?.points, 5);
 
-  // 4. BADGE_CATEGORY (exact category override wins over the badge base)
-  db.badgeCategoryOverride.rows.push({ id: "BO1", ruleId: "BR1", categoryId: "SMART", rate: 16, createdAt: new Date() });
+  // 4. BADGE_CATEGORY: a category override discount replaces the badge default
+  db.badgeCategoryOverride.rows.push({
+    id: "BO1",
+    ruleId: "BR1",
+    categoryId: "SMART",
+    rate: 0,
+    discountType: "FIXED_POINTS",
+    discountValue: 2,
+    createdAt: new Date(),
+  });
   resolved = await resolveVendorCommissionPercent("V1", "SMART");
   assert.equal(resolved.source, "BADGE_CATEGORY");
-  assert.equal(resolved.rate, 16);
+  assert.equal(resolved.rate, 10);
 
-  // 5. VENDOR relative adjustment applies to the badge/category base and clamps
+  // 5. VENDOR relative adjustment applies on top of the discounted base
   await setVendorCommission({ vendorId: "V1", mode: "DELTA_POINTS", value: 2 });
   resolved = await resolveVendorCommissionPercent("V1", "SMART");
   assert.equal(resolved.source, "VENDOR");
-  assert.equal(resolved.rate, 18);
+  assert.equal(resolved.rate, 12);
   assert.deepEqual(resolved.adjustment, { mode: "DELTA_POINTS", value: 2 });
 
   // 6. VENDOR fixed vendor-wide rate wins over the adjustment
@@ -106,6 +117,47 @@ test("resolution priority: GLOBAL → CATEGORY (ancestor) → BADGE → BADGE_CA
   resolved = await resolveVendorCommissionPercent("V1", "FEATURE");
   assert.equal(resolved.source, "VENDOR");
   assert.equal(resolved.rate, 20);
+});
+
+test("badge discount types: FIXED_POINTS subtract points, PERCENT subtracts a share of the base", async () => {
+  categoryRate("SMART", 20);
+  const rule = db.badgeCommissionRule.rows.find((r: any) => r.id === "BR1");
+
+  // 5 points off 20 → 15
+  let resolved = await resolveVendorCommissionPercent("V1", "SMART");
+  assert.equal(resolved.rate, 15);
+
+  // 25% of 20 = 5 points → 15
+  rule.discountType = "PERCENT";
+  rule.discountValue = 25;
+  resolved = await resolveVendorCommissionPercent("V1", "SMART");
+  assert.equal(resolved.rate, 15);
+  assert.equal(resolved.breakdown?.badgeDiscount?.points, 5);
+
+  // The same percentage scales with a different base.
+  rule.discountValue = 10;
+  resolved = await resolveVendorCommissionPercent("V1", "SMART");
+  assert.equal(resolved.rate, 18);
+});
+
+test("badge discount floors at 0 and never goes negative", async () => {
+  categoryRate("SMART", 3);
+  db.badgeCommissionRule.rows.find((r: any) => r.id === "BR1").discountValue = 50;
+  const resolved = await resolveVendorCommissionPercent("V1", "SMART");
+  assert.equal(resolved.rate, 0);
+  assert.equal(resolved.source, "BADGE");
+  assert.equal(resolved.breakdown?.afterBadge, 0);
+});
+
+test("badge discount stays below a vendor+category override and the breakdown explains the chain", async () => {
+  categoryRate("PHONES", 12);
+  await setVendorCommission({ vendorId: "V1", categoryId: "SMART", rate: 4 });
+  const resolved = await resolveCommissionBreakdown("V1", "SMART");
+  assert.equal(resolved.source, "VENDOR_CATEGORY");
+  assert.equal(resolved.rate, 4);
+  assert.equal(resolved.breakdown?.baseRate, 12);
+  assert.equal(resolved.breakdown?.badgeDiscount?.points, 5);
+  assert.equal(resolved.breakdown?.vendorOverride?.rate, 4);
 });
 
 test("fraction and Decimal contracts both come from the same percent resolution", async () => {
@@ -229,11 +281,20 @@ test("bulk delta clamps to 0–100 and records BULK history in one batch", async
   assert.equal(new Set(bulk.map((r: any) => r.batchId)).size, 2, "one batchId per apply call");
 });
 
-test("badge category override beats the badge base but loses to a vendor override", async () => {
-  db.badgeCategoryOverride.rows.push({ id: "BO2", ruleId: "BR1", categoryId: "SMART", rate: 9, createdAt: new Date() });
+test("badge category override discount beats the badge default but loses to a vendor override", async () => {
+  db.badgeCategoryOverride.rows.push({
+    id: "BO2",
+    ruleId: "BR1",
+    categoryId: "SMART",
+    rate: 0,
+    discountType: "FIXED_POINTS",
+    discountValue: 9,
+    createdAt: new Date(),
+  });
+  // Global 10 - 9 = 1
   let resolved = await resolveVendorCommissionPercent("V1", "SMART");
   assert.equal(resolved.source, "BADGE_CATEGORY");
-  assert.equal(resolved.rate, 9);
+  assert.equal(resolved.rate, 1);
 
   await setVendorCommission({ vendorId: "V1", categoryId: "SMART", rate: 7 });
   resolved = await resolveVendorCommissionPercent("V1", "SMART");
@@ -259,7 +320,7 @@ test("bulk vendor resolution matches the single-vendor resolver", async () => {
 
   assert.deepEqual(bulk.rates.get("V1"), singleV1);
   assert.deepEqual(bulk.rates.get("V2"), singleV2);
-  assert.equal(bulk.rates.get("V1")!.rate, 12, "badge 15 minus 3 points");
+  assert.equal(bulk.rates.get("V1")!.rate, 2, "global 10 minus a 5-point badge discount, then a -3 adjustment");
   assert.equal(bulk.rates.get("V2")!.rate, 12.5);
   assert.equal(bulk.globalDefault, 10);
 });

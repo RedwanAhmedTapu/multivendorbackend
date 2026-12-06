@@ -35,6 +35,7 @@ model User {
   role                     UserRole
   isActive                 Boolean                   @default(true)
   isVerified               Boolean                   @default(false)
+  isSystemActor            Boolean                   @default(false)
   provider                 String?
   providerId               String?
   createdAt                DateTime                  @default(now())
@@ -47,7 +48,7 @@ model User {
   customerProfile          CustomerProfile?
   createdEmployees         Employee[]                @relation("EmployeeCreator")
   employee                 Employee?
-  createdFraudProviders    FraudCheckerProvider[]     @relation("FraudProviderCreator")  
+  createdFraudProviders    FraudCheckerProvider[]    @relation("FraudProviderCreator")
   loginHistory             LoginHistory[]
   loyaltyTransactions      LoyaltyTransaction[]
   sentMessages             Message[]
@@ -76,7 +77,7 @@ model User {
   mfaRecoveryCodes         MfaRecoveryCode[]
   authSessions             AuthSession[]
   wishlists                wishlists?
-  promotionRedemptions PromotionRedemption[]
+  promotionRedemptions     PromotionRedemption[]
 
   emailSmsRecipients EmailSmsCampaignRecipient[]
 
@@ -356,37 +357,37 @@ model PurchaseReturnItem {
 }
 
 model PurchaseRefund {
-  id              String        @id @default(cuid())
-  purchaseOrderId String
-  refundNo        String        @unique
-  amount          Decimal       @db.Decimal(18, 4)
-  bankCoaId       String?
-  reference       String?
-  voucherId       String?
-  createdAt       DateTime      @default(now())
+  id                     String                @id @default(cuid())
+  purchaseOrderId        String
+  refundNo               String                @unique
+  amount                 Decimal               @db.Decimal(18, 4)
+  bankCoaId              String?
+  reference              String?
+  voucherId              String?
+  createdAt              DateTime              @default(now())
   vendorPaymentAccountId String?
-  vendorPaymentAccount   VendorPaymentAccount?  @relation(fields: [vendorPaymentAccountId], references: [id])
-  purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
-  voucher         Voucher?      @relation("PurchaseRefundVoucher", fields: [voucherId], references: [id])
+  vendorPaymentAccount   VendorPaymentAccount? @relation(fields: [vendorPaymentAccountId], references: [id])
+  purchaseOrder          PurchaseOrder         @relation(fields: [purchaseOrderId], references: [id])
+  voucher                Voucher?              @relation("PurchaseRefundVoucher", fields: [voucherId], references: [id])
 
   @@index([purchaseOrderId])
   @@map("purchase_refunds")
 }
 
 model PurchasePayment {
-  id              String        @id @default(cuid())
-  purchaseOrderId String
-  amount          Decimal       @db.Decimal(18, 4)
-  method          String
-  coaAccountId    String?
-  reference       String?
-  paidAt          DateTime      @default(now())
-  voucherId       String?
-  receiptNo       String?       @unique
- vendorPaymentAccountId String?
-  vendorPaymentAccount   VendorPaymentAccount?  @relation(fields: [vendorPaymentAccountId], references: [id])
-  purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
-  voucher         Voucher?      @relation("PaymentVoucher", fields: [voucherId], references: [id])
+  id                     String                @id @default(cuid())
+  purchaseOrderId        String
+  amount                 Decimal               @db.Decimal(18, 4)
+  method                 String
+  coaAccountId           String?
+  reference              String?
+  paidAt                 DateTime              @default(now())
+  voucherId              String?
+  receiptNo              String?               @unique
+  vendorPaymentAccountId String?
+  vendorPaymentAccount   VendorPaymentAccount? @relation(fields: [vendorPaymentAccountId], references: [id])
+  purchaseOrder          PurchaseOrder         @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  voucher                Voucher?              @relation("PaymentVoucher", fields: [voucherId], references: [id])
 
   @@index([purchaseOrderId])
   @@map("purchase_payments")
@@ -405,46 +406,46 @@ model VoucherSequence {
 }
 
 model Vendor {
-  id                       String                     @id @default(cuid())
+  id                       String                      @id @default(cuid())
   storeName                String
   avatar                   String?
   email                    String?
-  status                   VendorStatus               @default(PENDING)
-  createdAt                DateTime                   @default(now())
-  updatedAt                DateTime                   @updatedAt
-  currentCommissionRate    Float?                     @default(0)
-  accountType              AccountType                @default(INDIVIDUAL)
+  status                   VendorStatus                @default(PENDING)
+  createdAt                DateTime                    @default(now())
+  updatedAt                DateTime                    @updatedAt
+  currentCommissionRate    Float?                      @default(0)
+  accountType              AccountType                 @default(INDIVIDUAL)
   businessType             BusinessType?
-  verificationStatus       VerificationStatus         @default(PENDING)
+  verificationStatus       VerificationStatus          @default(PENDING)
   verifiedAt               DateTime?
   rejectedAt               DateTime?
   rejectionReason          String?
   /// Business days the vendor is expected to take before dispatch. Used to set
   /// VendorOrder.promisedDispatchAt when an order is created.
-  handlingDays             Int                        @default(2)
+  handlingDays             Int                         @default(2)
   /// Whether the vendor is VAT-registered. VAT_CERTIFICATE is a required
   /// document only for these vendors (see constants/vendor-documents.ts).
-  vatRegistered            Boolean                    @default(false)
+  vatRegistered            Boolean                     @default(false)
   /// Phase 2: set when a required KYC document is past expiry + grace. The
   /// flag is reversible (cleared when the vendor is valid again) and is meant
   /// to pause listings — Vendor.status is never rewritten by the KYC sweep.
   kycRestrictedAt          DateTime?
   brands                   Brand[]
   catalogRequests          CatalogRequest[]
-  sliders                  Slider[]                   @relation("VendorSliders")
+  sliders                  Slider[]                    @relation("VendorSliders")
   storageFiles             StorageFile[]
   folders                  VendorFolder[]
-  autoReplies              AutoReply[]                @relation("VendorAutoReplies")
-  conversationParticipants ConversationParticipant[]  @relation("VendorParticipants")
+  autoReplies              AutoReply[]                 @relation("VendorAutoReplies")
+  conversationParticipants ConversationParticipant[]   @relation("VendorParticipants")
   courier_credentials      CourierCredential[]
   courier_orders           CourierOrder[]
   courier_pricing_rules    CourierPricingRules[]
-  employees                Employee[]                 @relation("VendorEmployees")
-  sentMessages             Message[]                  @relation("VendorSentMessages")
-  notificationSetting      NotificationSetting?       @relation("VendorNotificationSettings")
+  employees                Employee[]                  @relation("VendorEmployees")
+  sentMessages             Message[]                   @relation("VendorSentMessages")
+  notificationSetting      NotificationSetting?        @relation("VendorNotificationSettings")
   offerPermissions         OfferPermission?
-  targetedByOffers         OfferVendor[]              @relation("TargetedOffers")
-  createdOffers            Offer[]                    @relation("OfferCreatedByVendor")
+  targetedByOffers         OfferVendor[]               @relation("TargetedOffers")
+  createdOffers            Offer[]                     @relation("OfferCreatedByVendor")
   posBankAccounts          PosBankAccount[]
   posCustomers             PosCustomer[]
   posSales                 PosSale[]
@@ -457,18 +458,18 @@ model Vendor {
   hrDepartments            HrDepartment[]
   hrDesignations           HrDesignation[]
   products                 Product[]
-  quickReplies             QuickReply[]               @relation("VendorQuickReplies")
-  bannerCustomization      StoreBannerCustomization?  @relation("VendorBannerCustomization")
-  decorations              StoreDecoration[]          @relation("VendorDecorations")
-  user                     User?                      @relation("UserVendor")
+  quickReplies             QuickReply[]                @relation("VendorQuickReplies")
+  bannerCustomization      StoreBannerCustomization?   @relation("VendorBannerCustomization")
+  decorations              StoreDecoration[]           @relation("VendorDecorations")
+  user                     User?                       @relation("UserVendor")
   pickupAddress            VendorAddress?
   paymentAccounts          VendorPaymentAccount[]
   commissions              VendorCommission[]
-  agentLinks               AgentVendorLink[]          @relation("VendorAgentLinks")
-  agentOverrides           AgentCommissionOverride[]  @relation("VendorAgentOverrides")
+  agentLinks               AgentVendorLink[]           @relation("VendorAgentLinks")
+  agentOverrides           AgentCommissionOverride[]   @relation("VendorAgentOverrides")
   documents                VendorDocument[]
   flags                    VendorFlag[]
-  followers                VendorFollower[]           @relation("VendorFollowers")
+  followers                VendorFollower[]            @relation("VendorFollowers")
   messagingSettings        VendorMessagingSetting?
   monthlyCharges           VendorMonthlyCharge[]
   onboarding               VendorOnboardingChecklist?
@@ -488,9 +489,9 @@ model Vendor {
   payoutRule               VendorPayoutRule?
   payoutItems              PayoutBatchItem[]
   warehouses               VendorWarehouse[]
-  vouchersAsVendor         Voucher[]                  @relation("VoucherVendor")
+  vouchersAsVendor         Voucher[]                   @relation("VoucherVendor")
 
-    returns              VendorReturn[]
+  returns                  VendorReturn[]
   marketingCampaignInvites MarketingCampaignInvite[]
   campaignRegistrations    CampaignRegistration[]
   flashSaleItems           FlashSaleItem[]
@@ -545,7 +546,7 @@ model Bank {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  branches  BankBranch[]
+  branches BankBranch[]
 
   @@map("banks")
 }
@@ -559,7 +560,7 @@ model BankBranch {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  bank               Bank               @relation(fields: [bankId], references: [id], onDelete: Cascade)
+  bank           Bank                   @relation(fields: [bankId], references: [id], onDelete: Cascade)
   vendorAccounts VendorPaymentAccount[]
   adminAccounts  AdminPaymentAccount[]
 
@@ -569,37 +570,53 @@ model BankBranch {
 }
 
 model VendorPaymentAccount {
-  id               String                 @id @default(cuid())
-  vendorId         String
-  type             PaymentInstrumentType
+  id       String                @id @default(cuid())
+  vendorId String
+  type     PaymentInstrumentType
 
   // ── BANK এর জন্য ──
-  bankBranchId     String?
-  accountName      String?
-  accountNumber    String?
+  bankBranchId  String?
+  accountName   String?
+  accountNumber String?
 
   // ── MOBILE_BANKING এর জন্য ──
-  mobileProvider   MobileBankingProvider?
-  walletNumber     String?
-  walletKind       String?   // "Personal" | "Merchant" | "Agent"
+  mobileProvider MobileBankingProvider?
+  walletNumber   String?
+  walletKind     String? // "Personal" | "Merchant" | "Agent"
 
   // ── CARD এর জন্য ──
-  cardProcessor    String?   // e.g. "SSLCommerz POS", "Fortis Terminal"
-  merchantId       String?
+  cardProcessor String? // e.g. "SSLCommerz POS", "Fortis Terminal"
+  merchantId    String?
 
   // ── shared ──
-  label            String?   // vendor নিজে নাম দিতে পারবে, e.g. "Shop-1 Bkash"
-  isDefault        Boolean   @default(false)
-  isActive         Boolean   @default(true)
-  chartOfAccountId String?   @unique
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  label            String? // vendor নিজে নাম দিতে পারবে, e.g. "Shop-1 Bkash"
+  isDefault        Boolean @default(false)
+  isActive         Boolean @default(true)
+  chartOfAccountId String? @unique
 
-  vendor           Vendor          @relation(fields: [vendorId], references: [id], onDelete: Cascade)
-  bankBranch       BankBranch?     @relation(fields: [bankBranchId], references: [id])
-  chartOfAccount   ChartOfAccount? @relation("VendorPaymentAccountCOA", fields: [chartOfAccountId], references: [id])
+  // ── payout selection & verification ──
+  /// The one account this vendor is paid into, across all instrument types.
+  /// isDefault above remains the per-type default used elsewhere.
+  isPayoutDefault    Boolean                          @default(false)
+  payoutStatus       PayoutAccountStatus              @default(PENDING_VERIFICATION)
+  verifiedBy         String?
+  verifiedAt         DateTime?
+  verificationNote   String?
+  verificationSource PayoutAccountVerificationSource?
+  disabledReason     String?
+  /// Grandfathered accounts stop being selectable after this instant until an
+  /// administrator verifies them.
+  grandfatheredUntil DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  vendor           Vendor            @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  bankBranch       BankBranch?       @relation(fields: [bankBranchId], references: [id])
+  chartOfAccount   ChartOfAccount?   @relation("VendorPaymentAccountCOA", fields: [chartOfAccountId], references: [id])
   purchasePayments PurchasePayment[]
   purchaseRefunds  PurchaseRefund[]
+  payoutItems      PayoutBatchItem[] @relation("PayoutAccount")
 
   @@unique([vendorId, bankBranchId, accountNumber])
   @@unique([vendorId, mobileProvider, walletNumber])
@@ -609,31 +626,31 @@ model VendorPaymentAccount {
 }
 
 model AdminPaymentAccount {
-  id               String                 @id @default(cuid())
-  type             PaymentInstrumentType  // BANK / MOBILE_BANKING / CARD / CASH
+  id   String                @id @default(cuid())
+  type PaymentInstrumentType // BANK / MOBILE_BANKING / CARD / CASH
 
   // BANK
-  bankBranchId     String?
-  accountName      String?
-  accountNumber    String?
+  bankBranchId  String?
+  accountName   String?
+  accountNumber String?
 
   // MOBILE_BANKING (e.g. admin disburses payout via Bkash merchant)
-  mobileProvider   MobileBankingProvider?
-  walletNumber     String?
+  mobileProvider MobileBankingProvider?
+  walletNumber   String?
   // ── CARD এর জন্য ──
-  cardProcessor    String?   // e.g. "SSLCommerz POS", "Fortis Terminal"
-  merchantId       String?
+  cardProcessor  String? // e.g. "SSLCommerz POS", "Fortis Terminal"
+  merchantId     String?
 
   // shared
   label            String?
-  isDefault        Boolean   @default(false)
-  isActive         Boolean   @default(true)
-  chartOfAccountId String?   @unique
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  isDefault        Boolean  @default(false)
+  isActive         Boolean  @default(true)
+  chartOfAccountId String?  @unique
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
-  bankBranch       BankBranch?     @relation(fields: [bankBranchId], references: [id])
-  chartOfAccount   ChartOfAccount? @relation("AdminPaymentAccountCOA", fields: [chartOfAccountId], references: [id])
+  bankBranch     BankBranch?     @relation(fields: [bankBranchId], references: [id])
+  chartOfAccount ChartOfAccount? @relation("AdminPaymentAccountCOA", fields: [chartOfAccountId], references: [id])
 
   @@unique([bankBranchId, accountNumber])
   @@unique([mobileProvider, walletNumber])
@@ -679,13 +696,13 @@ model VendorSettings {
 }
 
 model VendorSubscription {
-  id        String           @id @default(cuid())
-  vendorId  String           @unique
-  planType  SubscriptionPlan @default(FREE)
-  isActive  Boolean          @default(true)
-  createdAt DateTime         @default(now())
-  updatedAt DateTime         @updatedAt
-  vendor    Vendor           @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  id                String                    @id @default(cuid())
+  vendorId          String                    @unique
+  planType          SubscriptionPlan          @default(FREE)
+  isActive          Boolean                   @default(true)
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
+  vendor            Vendor                    @relation(fields: [vendorId], references: [id], onDelete: Cascade)
   /// Subscription platform (2026-11): the vendor's CURRENT dynamic plan. Legacy rows keep
   /// planType / isActive and have status = null (no plan entitlements).
   packageId         String?
@@ -695,17 +712,17 @@ model VendorSubscription {
   startedAt         DateTime?
   expiresAt         DateTime?
   graceDays         Int?
-  autoRenew         Boolean          @default(false)
-  amountPaid        Decimal?         @db.Decimal(18, 2)
-  currency          String           @default("BDT")
+  autoRenew         Boolean                   @default(false)
+  amountPaid        Decimal?                  @db.Decimal(18, 2)
+  currency          String                    @default("BDT")
   offerId           String?
   previousPackageId String?
   suspendedReason   String?
   cancelledAt       DateTime?
   reminderSentFor   DateTime?
-  version           Int              @default(0)
-  package           SubscriptionPackage?       @relation("CurrentPackage", fields: [packageId], references: [id], onDelete: Restrict)
-  cycle             SubscriptionCycle?         @relation(fields: [cycleId], references: [id], onDelete: Restrict)
+  version           Int                       @default(0)
+  package           SubscriptionPackage?      @relation("CurrentPackage", fields: [packageId], references: [id], onDelete: Restrict)
+  cycle             SubscriptionCycle?        @relation(fields: [cycleId], references: [id], onDelete: Restrict)
   events            VendorSubscriptionEvent[]
 
   @@index([status, expiresAt])
@@ -820,27 +837,37 @@ model VendorBadgeAssignment {
 }
 
 model BadgeCommissionRule {
-  id         String   @id @default(cuid())
-  badgeId    String
-  mode       String   @default("MANUAL")
-  baseRate   Float
-  priority   Int      @default(0)
-  conditions Json?
-  isActive   Boolean  @default(true)
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  id                 String    @id @default(cuid())
+  badgeId            String
+  mode               String    @default("MANUAL")
+  /// Legacy absolute rate — no longer read by the resolver; kept so existing
+  /// rows stay valid until an admin saves a discount.
+  baseRate           Float
+  /// FIXED_POINTS subtracts percentage points; PERCENT subtracts value% of the base.
+  discountType       String    @default("FIXED_POINTS")
+  discountValue      Float     @default(0)
+  priority           Int       @default(0)
+  conditions         Json?
+  isActive           Boolean   @default(true)
+  lastRecalculatedAt DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
   @@index([badgeId])
   @@map("badge_commission_rules")
 }
 
 model BadgeCategoryOverride {
-  id         String   @id @default(cuid())
-  ruleId     String
-  categoryId String
-  rate       Float
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  id            String   @id @default(cuid())
+  ruleId        String
+  categoryId    String
+  /// Legacy absolute rate — no longer read by the resolver.
+  rate          Float
+  /// Per-category discount replacing the badge default for this category.
+  discountType  String   @default("FIXED_POINTS")
+  discountValue Float    @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   @@unique([ruleId, categoryId])
   @@map("badge_category_overrides")
@@ -904,39 +931,39 @@ model VendorPerformance {
 /// fabricated 0 (the score service renormalises over the available metrics).
 /// Score columns stay NULL until the score service (Phase 3) fills them.
 model VendorPerformanceSnapshot {
-  id          String   @id @default(cuid())
-  vendorId    String
+  id            String   @id @default(cuid())
+  vendorId      String
   /// Asia/Dhaka calendar day this snapshot describes (start of day, UTC).
-  day         DateTime @db.Date
-  periodDays  Int      @default(30)
+  day           DateTime @db.Date
+  periodDays    Int      @default(30)
   /// `<metrics version>+<score version>` that produced this row (Phase 3).
   configVersion String?
 
   // ── 30-day metrics (all from VendorOrder / its children) ──────────────────
-  orderCount              Int?
-  acceptRate              Float?
-  medianAcceptMinutes     Float?
-  onTimeDispatchRate      Float?
-  avgDispatchDelayHours   Float?
-  vendorCancelRate        Float?
+  orderCount            Int?
+  acceptRate            Float?
+  medianAcceptMinutes   Float?
+  onTimeDispatchRate    Float?
+  avgDispatchDelayHours Float?
+  vendorCancelRate      Float?
   /// Phase 3.5: admin cancellations categorised VENDOR_UNABLE / OUT_OF_STOCK.
   /// Null below the minimum sample; vendorCancelRate stays NULL until a
   /// vendor-initiated cancel endpoint exists.
-  vendorFaultCancelRate   Float?
-  qualifiedProductCount   Int?
-  avgCompletenessPct      Float?
+  vendorFaultCancelRate Float?
+  qualifiedProductCount Int?
+  avgCompletenessPct    Float?
   /// Sum of VendorOrder.subtotal over DELIVERED rows. Gross, pre-commission,
   /// pre-refund — never the net the vendor is paid.
-  grossRevenue            Decimal? @db.Decimal(18, 4)
-  revenueGrowthPct        Float?
-  repeatBuyerRate         Float?
-  avgRating               Float?
-  returnRate              Float?
-  refundRate              Float?
-  kycValidWeightPct       Float?
-  kycStatus               String?
-  lastLoginAt             DateTime?
-  activeDays30            Int?
+  grossRevenue          Decimal?  @db.Decimal(18, 4)
+  revenueGrowthPct      Float?
+  repeatBuyerRate       Float?
+  avgRating             Float?
+  returnRate            Float?
+  refundRate            Float?
+  kycValidWeightPct     Float?
+  kycStatus             String?
+  lastLoginAt           DateTime?
+  activeDays30          Int?
 
   /// Denominators / counts behind each metric (see snapshot.ts).
   sampleSizes Json?
@@ -963,11 +990,11 @@ model VendorPerformanceSnapshot {
 /// (document, window); the unique key is what makes the daily sweep safe to
 /// re-run.
 model VendorKycNotice {
-  id         String   @id @default(cuid())
+  id         String         @id @default(cuid())
   documentId String
   /// Days-before-expiry window that produced this reminder: 30, 15 or 7.
   window     Int
-  notifiedAt DateTime @default(now())
+  notifiedAt DateTime       @default(now())
   document   VendorDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
 
   @@unique([documentId, window])
@@ -1115,29 +1142,77 @@ model CatalogRequest {
 }
 
 model StorageFile {
-  id           String        @id @default(cuid())
-  vendorId     String
-  folderId     String?
-  fileName     String
-  fileKey      String        @unique
-  fileSize     BigInt
-  mimeType     String
-  fileType     String
-  productId    String?
-  variantId    String?
-  documentType String?
-  r2Bucket     String
-  r2Url        String
-  r2ETag       String?
-  isActive     Boolean       @default(true)
-  deletedAt    DateTime?
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
-  folder       VendorFolder? @relation(fields: [folderId], references: [id])
-  vendor       Vendor        @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  id              String                @id @default(cuid())
+  vendorId        String
+  folderId        String?
+  fileName        String
+  fileKey         String                @unique
+  fileSize        BigInt
+  mimeType        String
+  fileType        String
+  productId       String?
+  variantId       String?
+  documentType    String?
+  r2Bucket        String
+  r2Url           String
+  r2ETag          String?
+  isActive        Boolean               @default(true)
+  deletedAt       DateTime?
+  // ── Object lifecycle (image lifecycle task) ──────────────────────────────
+  // The R2 object is removed from the bucket only when no live reference
+  // remains (see lib/storage-reference-tracker.ts). A row can therefore be
+  // soft-deleted while its object is still alive, and vice-versa: the object
+  // can be gone while the row survives as a tombstone so repeat delete
+  // requests stay idempotent.
+  objectDeletedAt DateTime?             @map("object_deleted_at")
+  deletionStatus  StorageDeletionStatus @default(ACTIVE) @map("deletion_status")
+  // Store editor images: the uploaded object is only deletable once a
+  // component config actually references it. Uploading alone does NOT bind
+  // the object to the vendor's store, so an unreferenced key can never be
+  // deleted by a client that merely guessed it.
+  claimedAt       DateTime?             @map("claimed_at")
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+  folder          VendorFolder?         @relation(fields: [folderId], references: [id])
+  vendor          Vendor                @relation(fields: [vendorId], references: [id], onDelete: Cascade)
 
   @@index([vendorId])
   @@index([folderId])
+  @@index([vendorId, fileKey])
+  @@index([deletionStatus, deletedAt])
+}
+
+/// Lifecycle state of a StorageFile row (and its R2 object).
+///   ACTIVE      — referenced by a live record (or freshly uploaded).
+///   PENDING     — reference removed, but the object is NOT yet confirmed
+///                 deleted. Never reported to the client as "deleted".
+///   DEFERRED    — a deletion attempt failed (R2 error / reference came
+///                 back); a StorageCleanupJob row will retry it.
+///   DELETED     — the R2 object is confirmed gone.
+enum StorageDeletionStatus {
+  ACTIVE
+  PENDING
+  DEFERRED
+  DELETED
+}
+
+/// Durable work item for the object-deletion sweep.
+/// One open (PENDING/DEFERRED) row per StorageFile at a time.
+model StorageCleanupJob {
+  id            String    @id @default(cuid())
+  fileKey       String    @unique
+  storageFileId String?   @map("storage_file_id")
+  vendorId      String?   @map("vendor_id")
+  reason        String
+  attempts      Int       @default(0)
+  lastError     String?   @map("last_error")
+  nextAttemptAt DateTime  @default(now()) @map("next_attempt_at")
+  resolvedAt    DateTime? @map("resolved_at")
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([resolvedAt, nextAttemptAt])
+  @@map("storage_cleanup_jobs")
 }
 
 model VendorFolder {
@@ -1175,20 +1250,21 @@ model Employee {
   sentMessages             Message[]
   notificationSetting      NotificationSetting?
   posStaff                 PosStaff?
-  hrProfile HrEmployeeProfile?
+  hrProfile                HrEmployeeProfile?
 
   @@map("employees")
 }
+
 // ============================ ORGANIZATION ============================
 
 model HrBranch {
   id             String   @id @default(cuid())
-  vendorId       String?  // null = admin/platform-side branch; set = belongs to a marketplace Vendor
+  vendorId       String? // null = admin/platform-side branch; set = belongs to a marketplace Vendor
   code           String
   name           String
   type           String   @default("STORE") // STORE | OFFICE | WAREHOUSE | OTHER
   address        String?
-  managerId      String?  // HrEmployeeProfile.id
+  managerId      String? // HrEmployeeProfile.id
   contact        String?
   operatingHours String?
   latitude       Float?
@@ -1197,7 +1273,7 @@ model HrBranch {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  vendor      Vendor?            @relation(fields: [vendorId], references: [id])
+  vendor      Vendor?             @relation(fields: [vendorId], references: [id])
   employees   HrEmployeeProfile[] @relation("HrEmployeeBranch")
   departments HrDepartment[]
 
@@ -1214,14 +1290,14 @@ model HrDepartment {
   nameBn      String?
   description String?
   branchId    String?
-  headId      String?  // HrEmployeeProfile.id
+  headId      String? // HrEmployeeProfile.id
   status      String   @default("ACTIVE")
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  vendor      Vendor?             @relation(fields: [vendorId], references: [id])
-  branch      HrBranch?           @relation(fields: [branchId], references: [id])
-  employees   HrEmployeeProfile[] @relation("HrEmployeeDepartment")
+  vendor       Vendor?             @relation(fields: [vendorId], references: [id])
+  branch       HrBranch?           @relation(fields: [branchId], references: [id])
+  employees    HrEmployeeProfile[] @relation("HrEmployeeDepartment")
   designations HrDesignation[]
 
   @@unique([vendorId, code])
@@ -1258,8 +1334,8 @@ model HrShift {
   vendorId           String?
   name               String
   type               String   @default("FIXED") // FIXED | ROTATIONAL
-  startTime          String   // HH:MM
-  endTime            String   // HH:MM
+  startTime          String // HH:MM
+  endTime            String // HH:MM
   graceMinutes       Int      @default(10)
   breakMinutes       Int      @default(60)
   minWorkingHours    Float    @default(8)
@@ -1278,15 +1354,15 @@ model HrShift {
 }
 
 model HrShiftAssignment {
-  id         String    @id @default(cuid())
+  id         String   @id @default(cuid())
   vendorId   String?
   employeeId String
   shiftId    String
   fromDate   String
   toDate     String?
   note       String?
-  createdBy  String?   // User.id
-  createdAt  DateTime  @default(now())
+  createdBy  String? // User.id
+  createdAt  DateTime @default(now())
 
   employee HrEmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Restrict)
   shift    HrShift           @relation(fields: [shiftId], references: [id])
@@ -1301,89 +1377,89 @@ model HrShiftAssignment {
 /// created automatically right after your existing createAdminEmployee /
 /// createVendorEmployee runs (see service snippet in the write-up).
 model HrEmployeeProfile {
-  id       String @id @default(cuid())
+  id String @id @default(cuid())
 
   // ── link back to YOUR existing identity models — this IS the identity ──
-  linkedUserId     String  @unique          // Employee.userId / User.id (auth happens there)
-  linkedEmployeeId String  @unique          // Employee.id (permissions JSON lives there)
-  linkedVendorId   String?                  // Vendor.id — null = admin/platform staff
-  linkedEmployee Employee @relation(fields: [linkedEmployeeId], references: [id], onDelete: Restrict)
+  linkedUserId     String   @unique // Employee.userId / User.id (auth happens there)
+  linkedEmployeeId String   @unique // Employee.id (permissions JSON lives there)
+  linkedVendorId   String? // Vendor.id — null = admin/platform staff
+  linkedEmployee   Employee @relation(fields: [linkedEmployeeId], references: [id], onDelete: Restrict)
 
-  code           String   // EMP-0001
-  photoUrl       String?
-  fullName       String
-  nameBn         String?
-  fatherName     String?
-  motherName     String?
-  spouseName     String?
-  dob            String?  // ISO date
-  gender         String?
-  bloodGroup     String?
-  maritalStatus  String?
-  nationality    String   @default("Bangladeshi")
-  religion       String?
-  mobile         String?
-  altMobile      String?
-  personalEmail  String?
+  code              String // EMP-0001
+  photoUrl          String?
+  fullName          String
+  nameBn            String?
+  fatherName        String?
+  motherName        String?
+  spouseName        String?
+  dob               String? // ISO date
+  gender            String?
+  bloodGroup        String?
+  maritalStatus     String?
+  nationality       String  @default("Bangladeshi")
+  religion          String?
+  mobile            String?
+  altMobile         String?
+  personalEmail     String?
   emergencyName     String?
   emergencyRelation String?
   emergencyMobile   String?
-  presentAddress   String?
-  permanentAddress String?
-  division   String?
-  district   String?
-  city       String?
-  postCode   String?
+  presentAddress    String?
+  permanentAddress  String?
+  division          String?
+  district          String?
+  city              String?
+  postCode          String?
 
   // ── employment / org placement ──
   branchId           String?
   departmentId       String?
   designationId      String?
-  reportingManagerId String?  // HrEmployeeProfile.id
+  reportingManagerId String? // HrEmployeeProfile.id
   shiftId            String?
   workLocation       String?
   joiningDate        String?
   confirmationDate   String?
-  probationMonths    Int      @default(3)
-  employmentType     String   @default("PERMANENT") // PERMANENT | PROBATIONARY | CONTRACTUAL | TEMPORARY | PART_TIME | INTERN
-  status             String   @default("ACTIVE")     // ACTIVE | PROBATION | ON_LEAVE | SUSPENDED | RESIGNED | TERMINATED | INACTIVE
+  probationMonths    Int     @default(3)
+  employmentType     String  @default("PERMANENT") // PERMANENT | PROBATIONARY | CONTRACTUAL | TEMPORARY | PART_TIME | INTERN
+  status             String  @default("ACTIVE") // ACTIVE | PROBATION | ON_LEAVE | SUSPENDED | RESIGNED | TERMINATED | INACTIVE
   grade              String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  branch      HrBranch?      @relation("HrEmployeeBranch", fields: [branchId], references: [id], onDelete: Restrict)
-  department  HrDepartment?  @relation("HrEmployeeDepartment", fields: [departmentId], references: [id], onDelete: Restrict)
-  designation HrDesignation? @relation("HrEmployeeDesignation", fields: [designationId], references: [id], onDelete: Restrict)
+  branch        HrBranch?           @relation("HrEmployeeBranch", fields: [branchId], references: [id], onDelete: Restrict)
+  department    HrDepartment?       @relation("HrEmployeeDepartment", fields: [departmentId], references: [id], onDelete: Restrict)
+  designation   HrDesignation?      @relation("HrEmployeeDesignation", fields: [designationId], references: [id], onDelete: Restrict)
   manager       HrEmployeeProfile?  @relation("HrEmployeeManager", fields: [reportingManagerId], references: [id], onDelete: SetNull)
   directReports HrEmployeeProfile[] @relation("HrEmployeeManager")
 
-  familyMembers       HrFamilyMember[]
-  education           HrEducation[]
-  documents           HrEmployeeDocument[]
-  history             HrEmployeeHistory[]
-  attendances         HrAttendance[]
+  familyMembers         HrFamilyMember[]
+  education             HrEducation[]
+  documents             HrEmployeeDocument[]
+  history               HrEmployeeHistory[]
+  attendances           HrAttendance[]
   attendanceCorrections HrAttendanceCorrection[]
-  leaveBalances       HrLeaveBalance[]
-  leaveRequests       HrLeaveRequest[]
-  shiftAssignments    HrShiftAssignment[]
-  salaryStructures    HrSalaryStructure[]
-  payrollEntries      HrPayrollEntry[]
-  bonuses             HrBonus[]
-  deductions          HrDeduction[]
-  loans               HrLoan[]
-  advances            HrAdvance[]
-  expenseClaims       HrExpenseClaim[]
-  kpiAssignments      HrKpiAssignment[]
-  performanceReviews  HrPerformanceReview[]
-  resignations        HrResignation[]
-  hrLetters           HrLetter[]
-  tasks               HrTask[]
-  bankAccounts        HrEmployeeBankAccount[]
-  previousEmployments HrPreviousEmployment[]
-  promotions          HrPromotion[]
-  transfers           HrTransfer[]
-  salaryRevisions     HrSalaryRevision[]
+  leaveBalances         HrLeaveBalance[]
+  leaveRequests         HrLeaveRequest[]
+  shiftAssignments      HrShiftAssignment[]
+  salaryStructures      HrSalaryStructure[]
+  payrollEntries        HrPayrollEntry[]
+  bonuses               HrBonus[]
+  deductions            HrDeduction[]
+  loans                 HrLoan[]
+  advances              HrAdvance[]
+  expenseClaims         HrExpenseClaim[]
+  kpiAssignments        HrKpiAssignment[]
+  performanceReviews    HrPerformanceReview[]
+  resignations          HrResignation[]
+  hrLetters             HrLetter[]
+  tasks                 HrTask[]
+  bankAccounts          HrEmployeeBankAccount[]
+  previousEmployments   HrPreviousEmployment[]
+  promotions            HrPromotion[]
+  transfers             HrTransfer[]
+  salaryRevisions       HrSalaryRevision[]
 
   @@unique([linkedVendorId, code])
   @@index([linkedVendorId, status])
@@ -1424,22 +1500,22 @@ model HrEducation {
 }
 
 model HrEmployeeDocument {
-  id               String    @id @default(cuid())
-  vendorId         String?
-  employeeId       String
-  category         String    @default("IDENTITY") // IDENTITY | EDUCATION | EXPERIENCE | CONTRACT | OTHER
-  docType          String    // NID | PASSPORT | BIRTH_REG | CERTIFICATE | AGREEMENT | APPOINTMENT | OTHER
-  title            String
-  docNumber        String?
-  issueDate        String?
-  expiryDate       String?
-  status           String    @default("VALID") // VALID | EXPIRING | EXPIRED | REJECTED
-  fileUrl          String?   // store on disk/S3, not base64 in DB
-  notes            String?
-  verified         Boolean   @default(false)
-  verifiedBy       String?   // User.id
-  verifiedAt       DateTime?
-  createdAt        DateTime  @default(now())
+  id         String    @id @default(cuid())
+  vendorId   String?
+  employeeId String
+  category   String    @default("IDENTITY") // IDENTITY | EDUCATION | EXPERIENCE | CONTRACT | OTHER
+  docType    String // NID | PASSPORT | BIRTH_REG | CERTIFICATE | AGREEMENT | APPOINTMENT | OTHER
+  title      String
+  docNumber  String?
+  issueDate  String?
+  expiryDate String?
+  status     String    @default("VALID") // VALID | EXPIRING | EXPIRED | REJECTED
+  fileUrl    String? // store on disk/S3, not base64 in DB
+  notes      String?
+  verified   Boolean   @default(false)
+  verifiedBy String? // User.id
+  verifiedAt DateTime?
+  createdAt  DateTime  @default(now())
 
   employee HrEmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
 
@@ -1456,12 +1532,12 @@ model HrEmployeeHistory {
   id            String   @id @default(cuid())
   vendorId      String?
   employeeId    String
-  eventType     String   // JOINED | PROMOTION | TRANSFER | SALARY_REVISION | STATUS_CHANGE | LEAVE | RESIGNATION | LETTER | WARNING | EXIT | REVIEW
+  eventType     String // JOINED | PROMOTION | TRANSFER | SALARY_REVISION | STATUS_CHANGE | LEAVE | RESIGNATION | LETTER | WARNING | EXIT | REVIEW
   title         String
   description   String?
   effectiveDate String?
   amount        Decimal? @db.Decimal(14, 2)
-  createdBy     String?  // User.id
+  createdBy     String? // User.id
   createdAt     DateTime @default(now())
 
   employee HrEmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
@@ -1480,7 +1556,7 @@ model HrPromotion {
   effectiveDate    String
   reason           String?
   status           String   @default("PENDING") // PENDING | APPROVED | REJECTED
-  approvedBy       String?  // User.id
+  approvedBy       String? // User.id
   createdAt        DateTime @default(now())
 
   employee HrEmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
@@ -1510,16 +1586,16 @@ model HrTransfer {
 }
 
 model HrSalaryRevision {
-  id              String   @id @default(cuid())
-  vendorId        String?
-  employeeId      String
-  previousSalary  Decimal  @db.Decimal(14, 2)
-  newSalary       Decimal  @db.Decimal(14, 2)
-  effectiveDate   String
-  reason          String?
-  status          String   @default("PENDING")
-  approvedBy      String?
-  createdAt       DateTime @default(now())
+  id             String   @id @default(cuid())
+  vendorId       String?
+  employeeId     String
+  previousSalary Decimal  @db.Decimal(14, 2)
+  newSalary      Decimal  @db.Decimal(14, 2)
+  effectiveDate  String
+  reason         String?
+  status         String   @default("PENDING")
+  approvedBy     String?
+  createdAt      DateTime @default(now())
 
   employee HrEmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
 
@@ -1539,12 +1615,12 @@ model HrEmployeeBankAccount {
   accountNumber String?
   routingNumber String?
   accountType   String   @default("SALARY") // SAVINGS | CURRENT | SALARY
-  mfsProvider   String?  // BKASH | NAGAD | ROCKET | OTHER
+  mfsProvider   String? // BKASH | NAGAD | ROCKET | OTHER
   mfsNumber     String?
   paymentMethod String   @default("BANK") // BANK | MFS | CASH | OTHER
   isPrimary     Boolean  @default(false)
   verified      Boolean  @default(false)
-  verifiedBy    String?  // User.id
+  verifiedBy    String? // User.id
   createdAt     DateTime @default(now())
 
   employee HrEmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
@@ -1579,21 +1655,21 @@ model HrPreviousEmployment {
 // ============================ ATTENDANCE ============================
 
 model HrAttendance {
-  id                String   @id @default(cuid())
-  vendorId          String?
-  employeeId        String
-  date              String   // ISO date
-  shiftId           String?
-  checkIn           String?  // HH:MM
-  checkOut          String?  // HH:MM
-  workingMinutes    Int      @default(0)
-  lateMinutes       Int      @default(0)
-  overtimeMinutes   Int      @default(0)
-  status            String   @default("ABSENT") // PRESENT | ABSENT | LATE | HALF_DAY | LEAVE | HOLIDAY | WEEKLY_OFF | WFH
-  source            String   @default("MANUAL")  // MANUAL | WEB | IMPORT (add BIOMETRIC/QR later if devices are added)
-  remarks           String?
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  id              String   @id @default(cuid())
+  vendorId        String?
+  employeeId      String
+  date            String // ISO date
+  shiftId         String?
+  checkIn         String? // HH:MM
+  checkOut        String? // HH:MM
+  workingMinutes  Int      @default(0)
+  lateMinutes     Int      @default(0)
+  overtimeMinutes Int      @default(0)
+  status          String   @default("ABSENT") // PRESENT | ABSENT | LATE | HALF_DAY | LEAVE | HOLIDAY | WEEKLY_OFF | WFH
+  source          String   @default("MANUAL") // MANUAL | WEB | IMPORT (add BIOMETRIC/QR later if devices are added)
+  remarks         String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 
   employee HrEmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Restrict)
 
@@ -1624,17 +1700,17 @@ model HrAttendanceCorrection {
 // ============================ LEAVE ============================
 
 model HrLeaveType {
-  id                String  @id @default(cuid())
-  vendorId          String?
-  code              String
-  name              String
-  paid              Boolean @default(true)
-  defaultDays       Int     @default(10)
-  carryForward      Boolean @default(false)
-  maxCarryForward   Int     @default(0)
-  encashmentAllowed Boolean @default(false)
+  id                 String  @id @default(cuid())
+  vendorId           String?
+  code               String
+  name               String
+  paid               Boolean @default(true)
+  defaultDays        Int     @default(10)
+  carryForward       Boolean @default(false)
+  maxCarryForward    Int     @default(0)
+  encashmentAllowed  Boolean @default(false)
   requiresAttachment Boolean @default(false)
-  active            Boolean @default(true)
+  active             Boolean @default(true)
 
   balances HrLeaveBalance[]
   requests HrLeaveRequest[]
@@ -1644,15 +1720,15 @@ model HrLeaveType {
 }
 
 model HrLeaveBalance {
-  id             String @id @default(cuid())
+  id             String  @id @default(cuid())
   vendorId       String?
   employeeId     String
   leaveTypeId    String
   year           Int
-  entitled       Float  @default(0)
-  used           Float  @default(0)
-  pending        Float  @default(0)
-  carriedForward Float  @default(0)
+  entitled       Float   @default(0)
+  used           Float   @default(0)
+  pending        Float   @default(0)
+  carriedForward Float   @default(0)
 
   employee  HrEmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   leaveType HrLeaveType       @relation(fields: [leaveTypeId], references: [id])
@@ -1692,21 +1768,21 @@ model HrLeaveRequest {
 // ============================ COMPENSATION & PAYROLL ============================
 
 model HrSalaryStructure {
-  id              String   @id @default(cuid())
-  vendorId        String?
-  employeeId      String
-  effectiveFrom   String
-  effectiveTo     String?  // null = current
-  basic           Decimal  @default(0) @db.Decimal(14, 2)
-  houseRent       Decimal  @default(0) @db.Decimal(14, 2)
-  medical         Decimal  @default(0) @db.Decimal(14, 2)
-  conveyance      Decimal  @default(0) @db.Decimal(14, 2)
-  otherAllowance  Decimal  @default(0) @db.Decimal(14, 2)
-  gross           Decimal  @default(0) @db.Decimal(14, 2)
-  componentsJson  Json     @default("[]") // extra flexible components
-  status          String   @default("ACTIVE") // ACTIVE | SUPERSEDED | TERMINATED
-  createdBy       String?
-  createdAt       DateTime @default(now())
+  id             String   @id @default(cuid())
+  vendorId       String?
+  employeeId     String
+  effectiveFrom  String
+  effectiveTo    String? // null = current
+  basic          Decimal  @default(0) @db.Decimal(14, 2)
+  houseRent      Decimal  @default(0) @db.Decimal(14, 2)
+  medical        Decimal  @default(0) @db.Decimal(14, 2)
+  conveyance     Decimal  @default(0) @db.Decimal(14, 2)
+  otherAllowance Decimal  @default(0) @db.Decimal(14, 2)
+  gross          Decimal  @default(0) @db.Decimal(14, 2)
+  componentsJson Json     @default("[]") // extra flexible components
+  status         String   @default("ACTIVE") // ACTIVE | SUPERSEDED | TERMINATED
+  createdBy      String?
+  createdAt      DateTime @default(now())
 
   employee HrEmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Restrict)
 
@@ -1759,25 +1835,25 @@ model HrPayrollRun {
 }
 
 model HrPayrollEntry {
-  id               String   @id @default(cuid())
+  id               String  @id @default(cuid())
   vendorId         String?
   runId            String
   employeeId       String
-  presentDays      Float    @default(0)
-  absentDays       Float    @default(0)
-  leaveDays        Float    @default(0)
-  otMinutes        Int      @default(0)
-  gross            Decimal  @default(0) @db.Decimal(14, 2)
-  otAmount         Decimal  @default(0) @db.Decimal(14, 2)
-  bonus            Decimal  @default(0) @db.Decimal(14, 2)
-  absenceDeduction Decimal  @default(0) @db.Decimal(14, 2)
-  loanDeduction    Decimal  @default(0) @db.Decimal(14, 2)
-  advanceDeduction Decimal  @default(0) @db.Decimal(14, 2)
-  otherDeduction   Decimal  @default(0) @db.Decimal(14, 2)
-  net              Decimal  @default(0) @db.Decimal(14, 2)
-  breakdownJson    Json     @default("{}")
+  presentDays      Float   @default(0)
+  absentDays       Float   @default(0)
+  leaveDays        Float   @default(0)
+  otMinutes        Int     @default(0)
+  gross            Decimal @default(0) @db.Decimal(14, 2)
+  otAmount         Decimal @default(0) @db.Decimal(14, 2)
+  bonus            Decimal @default(0) @db.Decimal(14, 2)
+  absenceDeduction Decimal @default(0) @db.Decimal(14, 2)
+  loanDeduction    Decimal @default(0) @db.Decimal(14, 2)
+  advanceDeduction Decimal @default(0) @db.Decimal(14, 2)
+  otherDeduction   Decimal @default(0) @db.Decimal(14, 2)
+  net              Decimal @default(0) @db.Decimal(14, 2)
+  breakdownJson    Json    @default("{}")
   payslipNumber    String?
-  status           String   @default("INCLUDED") // INCLUDED | EXCLUDED | ADJUSTED
+  status           String  @default("INCLUDED") // INCLUDED | EXCLUDED | ADJUSTED
 
   run      HrPayrollRun      @relation(fields: [runId], references: [id], onDelete: Restrict)
   employee HrEmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Restrict)
@@ -1791,13 +1867,13 @@ model HrBonus {
   id          String   @id @default(cuid())
   vendorId    String?
   employeeId  String
-  type        String   // FESTIVAL | PERFORMANCE | TARGET | ATTENDANCE | SPECIAL
+  type        String // FESTIVAL | PERFORMANCE | TARGET | ATTENDANCE | SPECIAL
   amount      Decimal  @db.Decimal(14, 2)
   periodMonth Int?
   periodYear  Int?
   label       String?
   status      String   @default("PENDING") // PENDING | APPROVED | IN_PAYROLL | PAID | REJECTED
-  createdBy   String?  // separation of duties: creator ≠ approver, enforce in service layer
+  createdBy   String? // separation of duties: creator ≠ approver, enforce in service layer
   approvedBy  String?
   createdAt   DateTime @default(now())
 
@@ -1812,7 +1888,7 @@ model HrDeduction {
   id         String   @id @default(cuid())
   vendorId   String?
   employeeId String
-  type       String   // ABSENCE | LATE | ADVANCE | LOAN | OTHER
+  type       String // ABSENCE | LATE | ADVANCE | LOAN | OTHER
   label      String
   amount     Decimal  @db.Decimal(14, 2)
   month      Int
@@ -1847,7 +1923,7 @@ model HrLoan {
   actedAt           DateTime?
   createdAt         DateTime  @default(now())
 
-  employee     HrEmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  employee      HrEmployeeProfile   @relation(fields: [employeeId], references: [id], onDelete: Restrict)
   installments_ HrLoanInstallment[] @relation("LoanToInstallment")
 
   @@index([vendorId, status])
@@ -1872,19 +1948,19 @@ model HrLoanInstallment {
 }
 
 model HrAdvance {
-  id          String    @id @default(cuid())
-  vendorId    String?
-  employeeId  String
-  amount      Decimal   @db.Decimal(14, 2)
-  reason      String?
-  requestDate String
-  installments Int      @default(1)
-  deducted    Decimal   @default(0) @db.Decimal(14, 2)
-  outstanding Decimal   @default(0) @db.Decimal(14, 2)
-  status      String    @default("PENDING") // PENDING | APPROVED | REJECTED | RECOVERING | RECOVERED
-  approvedBy  String?
-  actedAt     DateTime?
-  createdAt   DateTime  @default(now())
+  id           String    @id @default(cuid())
+  vendorId     String?
+  employeeId   String
+  amount       Decimal   @db.Decimal(14, 2)
+  reason       String?
+  requestDate  String
+  installments Int       @default(1)
+  deducted     Decimal   @default(0) @db.Decimal(14, 2)
+  outstanding  Decimal   @default(0) @db.Decimal(14, 2)
+  status       String    @default("PENDING") // PENDING | APPROVED | REJECTED | RECOVERING | RECOVERED
+  approvedBy   String?
+  actedAt      DateTime?
+  createdAt    DateTime  @default(now())
 
   employee HrEmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Restrict)
 
@@ -1897,7 +1973,7 @@ model HrExpenseClaim {
   id             String    @id @default(cuid())
   vendorId       String?
   employeeId     String
-  category       String    // TRAVEL | FOOD | MEDICAL | OFFICE | TRANSPORT | OTHER
+  category       String // TRAVEL | FOOD | MEDICAL | OFFICE | TRANSPORT | OTHER
   title          String
   amount         Decimal   @db.Decimal(14, 2)
   approvedAmount Decimal?  @db.Decimal(14, 2)
@@ -1922,7 +1998,7 @@ model HrApprovalWorkflow {
   id          String   @id @default(cuid())
   vendorId    String?
   name        String
-  processType String   // LEAVE | LOAN | EXPENSE | ADVANCE | PROMOTION | TRANSFER | SALARY_REVISION | RESIGNATION
+  processType String // LEAVE | LOAN | EXPENSE | ADVANCE | PROMOTION | TRANSFER | SALARY_REVISION | RESIGNATION
   active      Boolean  @default(true)
   createdAt   DateTime @default(now())
 
@@ -1933,14 +2009,14 @@ model HrApprovalWorkflow {
 }
 
 model HrApprovalStep {
-  id              String  @id @default(cuid())
+  id              String   @id @default(cuid())
   workflowId      String
   sequence        Int
   name            String
   approverRole    String? // e.g. VENDOR, EMPLOYEE-with-orderManagement, or a specific HR role you define
   approverUserId  String? // User.id — specific approver
   amountThreshold Decimal? @db.Decimal(14, 2)
-  required        Boolean @default(true)
+  required        Boolean  @default(true)
 
   workflow HrApprovalWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
 
@@ -1953,9 +2029,9 @@ model HrApprovalRequest {
   vendorId    String?
   workflowId  String
   processType String
-  entityType  String    // HrLeaveRequest | HrLoan | HrExpenseClaim | ...
+  entityType  String // HrLeaveRequest | HrLoan | HrExpenseClaim | ...
   entityId    String
-  requestedBy String    // User.id
+  requestedBy String // User.id
   currentStep Int       @default(1)
   status      String    @default("PENDING") // PENDING | APPROVED | REJECTED | CANCELLED
   completedAt DateTime?
@@ -1972,8 +2048,8 @@ model HrApprovalAction {
   id        String   @id @default(cuid())
   requestId String
   step      Int
-  userId    String?  // null = system auto-action
-  action    String   // APPROVE | REJECT | SKIP
+  userId    String? // null = system auto-action
+  action    String // APPROVE | REJECT | SKIP
   comment   String?
   createdAt DateTime @default(now())
 
@@ -1986,34 +2062,34 @@ model HrApprovalAction {
 // ============================ HR LETTERS ============================
 
 model HrLetterTemplate {
-  id                   String   @id @default(cuid())
-  vendorId             String?
-  type                 String   // APPOINTMENT | CONFIRMATION | SALARY_CERT | EMPLOYMENT_CERT | EXPERIENCE | INCREMENT | PROMOTION | TRANSFER | WARNING | NOC | CUSTOM
-  name                 String
-  subject              String
-  body                 String   // with {{variables}}
-  requiresApproval     Boolean  @default(true)
-  active               Boolean  @default(true)
-  createdAt            DateTime @default(now())
+  id               String   @id @default(cuid())
+  vendorId         String?
+  type             String // APPOINTMENT | CONFIRMATION | SALARY_CERT | EMPLOYMENT_CERT | EXPERIENCE | INCREMENT | PROMOTION | TRANSFER | WARNING | NOC | CUSTOM
+  name             String
+  subject          String
+  body             String // with {{variables}}
+  requiresApproval Boolean  @default(true)
+  active           Boolean  @default(true)
+  createdAt        DateTime @default(now())
 
   @@index([vendorId, type])
   @@map("hr_letter_templates")
 }
 
 model HrLetter {
-  id             String    @id @default(cuid())
-  vendorId       String?
-  employeeId     String
-  type           String
-  templateId     String?
-  letterNumber   String
-  subject        String
-  content        String    // rendered snapshot
-  status         String    @default("DRAFT") // DRAFT | HR_REVIEW | APPROVED | ISSUED | REJECTED
-  issuedAt       DateTime?
-  approvedBy     String?
-  createdBy      String?
-  createdAt      DateTime  @default(now())
+  id           String    @id @default(cuid())
+  vendorId     String?
+  employeeId   String
+  type         String
+  templateId   String?
+  letterNumber String
+  subject      String
+  content      String // rendered snapshot
+  status       String    @default("DRAFT") // DRAFT | HR_REVIEW | APPROVED | ISSUED | REJECTED
+  issuedAt     DateTime?
+  approvedBy   String?
+  createdBy    String?
+  createdAt    DateTime  @default(now())
 
   employee HrEmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Restrict)
 
@@ -2031,7 +2107,7 @@ model HrResignation {
   employeeId      String
   submissionDate  String
   resignationDate String
-  proposedLwd     String    // last working day
+  proposedLwd     String // last working day
   actualLwd       String?
   reason          String
   status          String    @default("SUBMITTED") // SUBMITTED | UNDER_REVIEW | ACCEPTED | REJECTED | WITHDRAWN | NOTICE_PERIOD | COMPLETED
@@ -2040,7 +2116,7 @@ model HrResignation {
   actedAt         DateTime?
   createdAt       DateTime  @default(now())
 
-  employee   HrEmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  employee   HrEmployeeProfile  @relation(fields: [employeeId], references: [id], onDelete: Restrict)
   clearance  HrExitClearance?
   settlement HrFinalSettlement?
 
@@ -2050,13 +2126,13 @@ model HrResignation {
 }
 
 model HrExitClearance {
-  id            String   @id @default(cuid())
+  id            String    @id @default(cuid())
   vendorId      String?
-  resignationId String   @unique
-  checklistJson Json     @default("[]") // [{department, item, cleared, clearedBy, notes}]
-  status        String   @default("PENDING") // PENDING | IN_PROGRESS | CLEARED
+  resignationId String    @unique
+  checklistJson Json      @default("[]") // [{department, item, cleared, clearedBy, notes}]
+  status        String    @default("PENDING") // PENDING | IN_PROGRESS | CLEARED
   clearedAt     DateTime?
-  updatedAt     DateTime @updatedAt
+  updatedAt     DateTime  @updatedAt
 
   resignation HrResignation @relation(fields: [resignationId], references: [id], onDelete: Cascade)
 
@@ -2064,15 +2140,15 @@ model HrExitClearance {
 }
 
 model HrFinalSettlement {
-  id              String   @id @default(cuid())
+  id              String    @id @default(cuid())
   vendorId        String?
-  resignationId   String   @unique
-  computationJson Json     @default("{}") // {finalSalary, leaveEncashment, loanDue, advanceDue, netPayable}
-  netPayable      Decimal  @default(0) @db.Decimal(14, 2)
-  status          String   @default("DRAFT") // DRAFT | CALCULATED | APPROVED | PAID
+  resignationId   String    @unique
+  computationJson Json      @default("{}") // {finalSalary, leaveEncashment, loanDue, advanceDue, netPayable}
+  netPayable      Decimal   @default(0) @db.Decimal(14, 2)
+  status          String    @default("DRAFT") // DRAFT | CALCULATED | APPROVED | PAID
   approvedBy      String?
   paidAt          DateTime?
-  createdAt       DateTime @default(now())
+  createdAt       DateTime  @default(now())
 
   resignation HrResignation @relation(fields: [resignationId], references: [id], onDelete: Cascade)
 
@@ -2084,7 +2160,7 @@ model HrFinalSettlement {
 model HrReviewCycle {
   id        String   @id @default(cuid())
   vendorId  String?
-  name      String   // "2026 Annual Performance Review"
+  name      String // "2026 Annual Performance Review"
   year      Int
   startDate String
   endDate   String
@@ -2102,7 +2178,7 @@ model HrPerformanceReview {
   vendorId         String?
   cycleId          String
   employeeId       String
-  reviewerId       String?   // User.id
+  reviewerId       String? // User.id
   ratingsJson      Json      @default("{}")
   overallRating    Float     @default(0)
   managerComments  String?
@@ -2139,7 +2215,7 @@ model HrKpiAssignment {
   vendorId    String?
   employeeId  String
   templateId  String?
-  periodLabel String   // "2026-Q3"
+  periodLabel String // "2026-Q3"
   dueDate     String?
   status      String   @default("PENDING") // PENDING | IN_PROGRESS | SUBMITTED | REVIEWED
   resultsJson Json     @default("[]")
@@ -2156,20 +2232,20 @@ model HrKpiAssignment {
 // ============================ TASKS, ANNOUNCEMENTS, MISC ============================
 
 model HrTask {
-  id            String   @id @default(cuid())
-  vendorId      String?
-  title         String
-  description   String?
-  assigneeId    String
-  departmentId  String?
-  branchId      String?
-  priority      String   @default("MEDIUM") // LOW | MEDIUM | HIGH | URGENT
-  dueDate       String?
-  status        String   @default("TODO") // TODO | IN_PROGRESS | ON_HOLD | COMPLETED | CANCELLED
-  progress      Int      @default(0)
-  createdBy     String?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id           String   @id @default(cuid())
+  vendorId     String?
+  title        String
+  description  String?
+  assigneeId   String
+  departmentId String?
+  branchId     String?
+  priority     String   @default("MEDIUM") // LOW | MEDIUM | HIGH | URGENT
+  dueDate      String?
+  status       String   @default("TODO") // TODO | IN_PROGRESS | ON_HOLD | COMPLETED | CANCELLED
+  progress     Int      @default(0)
+  createdBy    String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   assignee HrEmployeeProfile @relation(fields: [assigneeId], references: [id], onDelete: Cascade)
 
@@ -2198,9 +2274,9 @@ model HrAnnouncement {
 model HrHoliday {
   id        String   @id @default(cuid())
   vendorId  String?
-  branchId  String?  // null = all branches
+  branchId  String? // null = all branches
   name      String
-  date      String   // ISO date
+  date      String // ISO date
   type      String   @default("PUBLIC") // PUBLIC | OPTIONAL | COMPANY
   createdAt DateTime @default(now())
 
@@ -2211,7 +2287,7 @@ model HrHoliday {
 model HrSetting {
   id        String   @id @default(cuid())
   vendorId  String?
-  group     String   // general | attendance | leave | payroll | shift | notification
+  group     String // general | attendance | leave | payroll | shift | notification
   key       String
   value     Json
   updatedAt DateTime @updatedAt
@@ -2223,11 +2299,11 @@ model HrSetting {
 model HrNotification {
   id         String    @id @default(cuid())
   vendorId   String?
-  userId     String?   // User.id — null = broadcast
+  userId     String? // User.id — null = broadcast
   employeeId String?
   title      String
   message    String
-  type       String    // LEAVE | PAYROLL | ATTENDANCE | TASK | LOAN | EXPENSE | DOC | LETTER | SYSTEM | ANNOUNCEMENT | EXIT
+  type       String // LEAVE | PAYROLL | ATTENDANCE | TASK | LOAN | EXPENSE | DOC | LETTER | SYSTEM | ANNOUNCEMENT | EXIT
   link       String?
   readAt     DateTime?
   createdAt  DateTime  @default(now())
@@ -2683,27 +2759,27 @@ model KeywordTag {
 }
 
 model Category {
-  id                   String                        @id @default(cuid())
-  name                 String
-  slug                 String                        @unique
-  image                String?
-  parentId             String?
-  createdAt            DateTime                      @default(now())
-  updatedAt            DateTime                      @updatedAt
-  keywords             String[]
-  tags                 String[]
-  catalogRequests      CatalogRequest[]
-  parent               Category?                     @relation("CategoryToChildren", fields: [parentId], references: [id], onDelete: Cascade)
-  children             Category[]                    @relation("CategoryToChildren")
-  attributes           CategoryAttribute[]
-  categoryTemplate     CategoryTemplate?
-  decorationCategories DecorationComponentCategory[] @relation("DecorationCategories")
-  offerCategories      OfferCategory[]
-  products             Product[]
-  vendorCommissions    VendorCommission[]
-  productFieldRules    VendorProductFieldRule[]
-  categoryCommission CategoryCommission?
-  agentOverrides     AgentCommissionOverride[] @relation("CategoryAgentOverrides")
+  id                          String                        @id @default(cuid())
+  name                        String
+  slug                        String                        @unique
+  image                       String?
+  parentId                    String?
+  createdAt                   DateTime                      @default(now())
+  updatedAt                   DateTime                      @updatedAt
+  keywords                    String[]
+  tags                        String[]
+  catalogRequests             CatalogRequest[]
+  parent                      Category?                     @relation("CategoryToChildren", fields: [parentId], references: [id], onDelete: Cascade)
+  children                    Category[]                    @relation("CategoryToChildren")
+  attributes                  CategoryAttribute[]
+  categoryTemplate            CategoryTemplate?
+  decorationCategories        DecorationComponentCategory[] @relation("DecorationCategories")
+  offerCategories             OfferCategory[]
+  products                    Product[]
+  vendorCommissions           VendorCommission[]
+  productFieldRules           VendorProductFieldRule[]
+  categoryCommission          CategoryCommission?
+  agentOverrides              AgentCommissionOverride[]     @relation("CategoryAgentOverrides")
   marketingCampaignCategories MarketingCampaignCategory[]
   flashSaleSlots              FlashSaleSlot[]
 
@@ -2767,50 +2843,50 @@ model CategoryTemplate {
 }
 
 model Product {
-  id                 String                       @id @default(cuid())
-  name               String
-  nameBn             String?
-  description        String?
-  slug               String                       @unique
-  vendorId           String
-  categoryId         String
-  brandId            String?
-  createdAt          DateTime                     @default(now())
-  updatedAt          DateTime                     @updatedAt
-  approvalStatus     ProductApprovalStatus        @default(PENDING)
-  approvedById       String?
-  isDeleted          Boolean                      @default(false)
-  deletedAt          DateTime?
-  deletedById        String?
-  scheduledPurgeAt   DateTime?
-  viewCount          Int                          @default(0)
-  wishlistCount      Int                          @default(0)
-  salesCount         Int                          @default(0)
-  isFeatured         Boolean                      @default(false)
-  avgRating          Float                        @default(0)
-  reviewCount        Int                          @default(0)
+  id                    String                         @id @default(cuid())
+  name                  String
+  nameBn                String?
+  description           String?
+  slug                  String                         @unique
+  vendorId              String
+  categoryId            String
+  brandId               String?
+  createdAt             DateTime                       @default(now())
+  updatedAt             DateTime                       @updatedAt
+  approvalStatus        ProductApprovalStatus          @default(PENDING)
+  approvedById          String?
+  isDeleted             Boolean                        @default(false)
+  deletedAt             DateTime?
+  deletedById           String?
+  scheduledPurgeAt      DateTime?
+  viewCount             Int                            @default(0)
+  wishlistCount         Int                            @default(0)
+  salesCount            Int                            @default(0)
+  isFeatured            Boolean                        @default(false)
+  avgRating             Float                          @default(0)
+  reviewCount           Int                            @default(0)
   /// Phase 2: nightly-computed catalog completeness 0-100 (null = not scored).
-  completenessScore  Int?
-  buyXOffers         BuyXGetYOffer[]              @relation("BuyProduct")
-  getYOffers         BuyXGetYOffer[]              @relation("GetProduct")
-  cart_items         cart_items[]
-  conversations      Conversation[]
-  decorationProducts DecorationComponentProduct[] @relation("DecorationProducts")
-  campaignPageProducts CampaignPageComponentProduct[] @relation("CampaignPageProducts")
-  offerProducts      OfferProduct[]
-  attributes         ProductAttribute[]
-  images             ProductImage[]
-  seo                ProductSEO?
-  previousSlugs      ProductSlugHistory[]
-  variants           ProductVariant[]
-  approvedBy         User?                        @relation("ProductApprover", fields: [approvedById], references: [id])
-  brand              Brand?                       @relation(fields: [brandId], references: [id])
-  category           Category                     @relation(fields: [categoryId], references: [id], onDelete: Cascade)
-  vendor             Vendor                       @relation(fields: [vendorId], references: [id], onDelete: Cascade)
-  recentlyViewedBy   RecentlyViewedProduct[]
-  reviews            Review[]
-  warranty           Warranty?
-  wishlist_items     wishlist_items[]
+  completenessScore     Int?
+  buyXOffers            BuyXGetYOffer[]                @relation("BuyProduct")
+  getYOffers            BuyXGetYOffer[]                @relation("GetProduct")
+  cart_items            cart_items[]
+  conversations         Conversation[]
+  decorationProducts    DecorationComponentProduct[]   @relation("DecorationProducts")
+  campaignPageProducts  CampaignPageComponentProduct[] @relation("CampaignPageProducts")
+  offerProducts         OfferProduct[]
+  attributes            ProductAttribute[]
+  images                ProductImage[]
+  seo                   ProductSEO?
+  previousSlugs         ProductSlugHistory[]
+  variants              ProductVariant[]
+  approvedBy            User?                          @relation("ProductApprover", fields: [approvedById], references: [id])
+  brand                 Brand?                         @relation(fields: [brandId], references: [id])
+  category              Category                       @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  vendor                Vendor                         @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  recentlyViewedBy      RecentlyViewedProduct[]
+  reviews               Review[]
+  warranty              Warranty?
+  wishlist_items        wishlist_items[]
   campaignRegistrations CampaignRegistration[]
   flashSaleItems        FlashSaleItem[]
   promotionProducts     PromotionProduct[]
@@ -2860,40 +2936,39 @@ model ProductImage {
 }
 
 model ProductVariant {
-  id             String                    @id @default(cuid())
-  productId      String
-  name           String?
-  sku            String                    @unique
-  barcode        String? @unique
-  price          Decimal                   @db.Decimal(18, 4)
-  specialPrice   Decimal?                  @db.Decimal(18, 4)
-  discount       Int?
-  createdAt      DateTime                  @default(now())
-  updatedAt      DateTime                  @updatedAt
-  availability   Boolean?                  @default(true)
-  avgCost        Decimal                   @default(0) @db.Decimal(18, 4)
-  reorderLevel   Int?                      @default(10)
-  taxRate        Decimal                   @default(0) @db.Decimal(18, 4)
-  stock          Int                       @default(0)
-  damagedQty     Int                       @default(0)
-  reservedQty    Int                       @default(0)
-  priceManuallyOverridden Boolean          @default(false)
-  cart_items     cart_items[]
-  orderItems     OrderItem[]
-  posSaleItems   PosSaleItem[]
-  images         ProductImage[]
-  attributes     ProductVariantAttribute[]
-  product        Product                   @relation(fields: [productId], references: [id], onDelete: Cascade)
-  purchaseItems  PurchaseOrderItem[]
-  stockMovements StockMovement[]
-  warehouseStock WarehouseStock[]
-  wishlist_items wishlist_items[]
-  campaignRegistrations CampaignRegistration[]
-  flashSaleItems        FlashSaleItem[]
+  id                      String                    @id @default(cuid())
+  productId               String
+  name                    String?
+  sku                     String                    @unique
+  barcode                 String?                   @unique
+  price                   Decimal                   @db.Decimal(18, 4)
+  specialPrice            Decimal?                  @db.Decimal(18, 4)
+  discount                Int?
+  createdAt               DateTime                  @default(now())
+  updatedAt               DateTime                  @updatedAt
+  availability            Boolean?                  @default(true)
+  avgCost                 Decimal                   @default(0) @db.Decimal(18, 4)
+  reorderLevel            Int?                      @default(10)
+  taxRate                 Decimal                   @default(0) @db.Decimal(18, 4)
+  stock                   Int                       @default(0)
+  damagedQty              Int                       @default(0)
+  reservedQty             Int                       @default(0)
+  priceManuallyOverridden Boolean                   @default(false)
+  cart_items              cart_items[]
+  orderItems              OrderItem[]
+  posSaleItems            PosSaleItem[]
+  images                  ProductImage[]
+  attributes              ProductVariantAttribute[]
+  product                 Product                   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  purchaseItems           PurchaseOrderItem[]
+  stockMovements          StockMovement[]
+  warehouseStock          WarehouseStock[]
+  wishlist_items          wishlist_items[]
+  campaignRegistrations   CampaignRegistration[]
+  flashSaleItems          FlashSaleItem[]
+  returnItems             VendorReturnItem[]
 
   @@index([stock])
-    returnItems          VendorReturnItem[]
-
   @@map("product_variants")
 }
 
@@ -2971,19 +3046,19 @@ model Review {
   /// The delivered order line that entitled this review. NULL for reviews
   /// written before the link existed — deliberately never backfilled: an
   /// unambiguous line cannot be inferred from (userId, productId) alone.
-  orderItemId String? @unique
+  orderItemId         String?      @unique
   /// Moderation/publication state. Defaults to PUBLISHED so nothing that exists
   /// today changes its contribution to the rating aggregates.
-  status ReviewStatus @default(PUBLISHED)
+  status              ReviewStatus @default(PUBLISHED)
   /// A single seller response per review (Phase 5).
   vendorReply         String?
   vendorReplyAt       DateTime?
   vendorReplyByUserId String?
 
-  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product   Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   /// SET NULL: deleting the order line must never delete the customer's review.
-  orderItem OrderItem? @relation(fields: [orderItemId], references: [id], onDelete: SetNull)
+  orderItem OrderItem?      @relation(fields: [orderItemId], references: [id], onDelete: SetNull)
   images    ReviewImage[]
   comments  ReviewComment[]
 
@@ -3287,81 +3362,84 @@ model OfferAnalytics {
 }
 
 model Order {
-  id                    String            @id @default(cuid())
-  orderNumber           String?           @unique
+  id                    String                @id @default(cuid())
+  orderNumber           String?               @unique
   userId                String?
-  totalAmount           Decimal           @db.Decimal(18, 4)
-  subtotal              Decimal?          @db.Decimal(18, 4)
-  shippingCost          Decimal?          @default(0) @db.Decimal(18, 4)
-  tax                   Decimal?          @default(0) @db.Decimal(18, 4)
-  discountAmount        Decimal?          @default(0) @db.Decimal(18, 4)
+  totalAmount           Decimal               @db.Decimal(18, 4)
+  subtotal              Decimal?              @db.Decimal(18, 4)
+  shippingCost          Decimal?              @default(0) @db.Decimal(18, 4)
+  tax                   Decimal?              @default(0) @db.Decimal(18, 4)
+  discountAmount        Decimal?              @default(0) @db.Decimal(18, 4)
   status                OrderStatus
-  paymentStatus         PaymentStatus     @default(PENDING)
-  fulfillmentStatus     FulfillmentStatus @default(UNFULFILLED)
-  createdAt             DateTime          @default(now())
-  updatedAt             DateTime          @updatedAt
+  paymentStatus         PaymentStatus         @default(PENDING)
+  fulfillmentStatus     FulfillmentStatus     @default(UNFULFILLED)
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
   confirmedAt           DateTime?
   paidAt                DateTime?
-  cancelledAt             DateTime?
-  reservationReleasedAt   DateTime?
+  cancelledAt           DateTime?
+  reservationReleasedAt DateTime?
+  /// Online-payment window end, stamped at order creation (createdAt + 30min).
+  /// NULL for COD orders and orders placed before the window existed — both
+  /// stay payable through the existing rules (no deadline enforced).
+  paymentDeadlineAt     DateTime?
   conversionSource      String?
   deviceType            String?
   paymentmethod         PaymentMethod
   codVerificationStatus String?
-  riskScore             Decimal?          @default(0) @db.Decimal(5, 2)
+  riskScore             Decimal?              @default(0) @db.Decimal(5, 2)
   checkoutSessions      CheckoutSession?
   conversations         Conversation[]
   courierOrders         CourierOrder[]
   offerUsages           OfferUsage[]
   address               OrderAddress?
-  user                  User?             @relation(fields: [userId], references: [id])
+  user                  User?                 @relation(fields: [userId], references: [id])
   payments              Payment[]
   refunds               Refund[]
   vendorOrders          VendorOrder[]
   vouchers              Voucher[]
-  promotionRedemptions PromotionRedemption[]
-  itemDiscounts        OrderItemDiscount[]
-  loyaltyTransactions  LoyaltyTransaction[]
+  promotionRedemptions  PromotionRedemption[]
+  itemDiscounts         OrderItemDiscount[]
+  loyaltyTransactions   LoyaltyTransaction[]
 
   @@index([userId])
   @@map("orders")
 }
 
 model VendorOrder {
-  id                  String               @id @default(cuid())
-  orderId             String
-  vendorId            String
-  subtotal            Decimal              @db.Decimal(18, 4)
-  shippingCost        Decimal              @default(0) @db.Decimal(18, 4)
-  status              OrderStatus
-  fulfillmentStatus   FulfillmentStatus    @default(UNFULFILLED)
-  createdAt           DateTime             @default(now())
-  shippedAt           DateTime?
-  deliveredAt         DateTime?
-  cancelledAt         DateTime?
+  id                   String                   @id @default(cuid())
+  orderId              String
+  vendorId             String
+  subtotal             Decimal                  @db.Decimal(18, 4)
+  shippingCost         Decimal                  @default(0) @db.Decimal(18, 4)
+  status               OrderStatus
+  fulfillmentStatus    FulfillmentStatus        @default(UNFULFILLED)
+  createdAt            DateTime                 @default(now())
+  shippedAt            DateTime?
+  deliveredAt          DateTime?
+  cancelledAt          DateTime?
   /// Set once, the first time the vendor order moves CONFIRMED -> PROCESSING.
-  acceptedAt          DateTime?
+  acceptedAt           DateTime?
   /// Order.createdAt + Vendor.handlingDays, stamped at order creation.
-  promisedDispatchAt  DateTime?
+  promisedDispatchAt   DateTime?
   /// Who cancelled: VENDOR | ADMIN | CUSTOMER | SYSTEM.
-  cancelledByType     String?
-  cancelReason        String?
-  courierOrderId      String?
-  courierOrders       CourierOrder[]
-  deliveryCollections DeliveryCollection[]
-  items               OrderItem[]
-  order               Order                @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  vendor              Vendor               @relation(fields: [vendorId], references: [id])
+  cancelledByType      String?
+  cancelReason         String?
+  courierOrderId       String?
+  courierOrders        CourierOrder[]
+  deliveryCollections  DeliveryCollection[]
+  items                OrderItem[]
+  order                Order                    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vendor               Vendor                   @relation(fields: [vendorId], references: [id])
   promotionRedemptions PromotionRedemption[]
   itemDiscounts        OrderItemDiscount[]
-  statusEvents        VendorOrderStatusEvent[]
+  statusEvents         VendorOrderStatusEvent[]
+  returns              VendorReturn[]
 
   @@index([orderId])
   @@index([vendorId])
   @@index([vendorId, status])
   @@index([vendorId, deliveredAt])
-    returns              VendorReturn[]
-
   @@map("vendor_orders")
 }
 
@@ -3398,14 +3476,16 @@ model OrderItem {
   variant           ProductVariant        @relation(fields: [variantId], references: [id])
   vendorOrder       VendorOrder           @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
 
-    returnItems          VendorReturnItem[]
+  returnItems VendorReturnItem[]
+  /// Per-consignment booked quantities (multi-consignment support).
+  courierOrderItems CourierOrderItem[]
   /// Marketing Center: price before promotions, and where the unit price came from (null = legacy line).
-  listPrice   Decimal?         @db.Decimal(18, 4)
+  listPrice   Decimal?            @db.Decimal(18, 4)
   priceSource ItemPriceSource?
   discounts   OrderItemDiscount[]
 
   /// Reviews written against this delivered line (Increment 2).
-  reviews     Review[]
+  reviews Review[]
 
   @@map("order_items")
 }
@@ -3435,6 +3515,28 @@ model OrderItemAllocation {
   @@index([warehouseId])
   @@index([rackId])
   @@map("order_item_allocations")
+}
+
+/// Per-consignment manifest line: which OrderItem quantities a specific
+/// CourierOrder (consignment) was booked to carry. `quantity` is the booked
+/// amount at booking time; `dispatchedQty` is incremented when stock is
+/// actually dispatched against this consignment (Step 4 of markForDelivery).
+/// quantity - dispatchedQty > 0 on a live consignment means those units are
+/// already spoken for and must not be booked again.
+model CourierOrderItem {
+  id            String       @id @default(cuid())
+  courierOrderId String
+  orderItemId   String
+  quantity      Int
+  dispatchedQty Int          @default(0)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  courierOrder  CourierOrder @relation(fields: [courierOrderId], references: [id], onDelete: Cascade)
+  orderItem     OrderItem    @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  @@index([courierOrderId])
+  @@index([orderItemId])
+  @@map("courier_order_items")
 }
 
 model DeliveryCollection {
@@ -3492,24 +3594,25 @@ model BlogPost {
   featuredImage      String?
   featuredImageAlt   String?
   readTimeMinutes    Int?
-  viewCount          Int              @default(0)
-  tags               String[]         @default([])
-  status             BlogPostStatus   @default(DRAFT)
+  viewCount          Int            @default(0)
+  tags               String[]       @default([])
+  status             BlogPostStatus @default(DRAFT)
   scheduledAt        DateTime?
-  metaTitle          String?          @db.VarChar(60)
-  metaDescription    String?          @db.VarChar(160)
+  metaTitle          String?        @db.VarChar(60)
+  metaDescription    String?        @db.VarChar(160)
   canonicalUrl       String?
   ogImage            String?
-  isAutoGeneratedSeo Boolean          @default(true)
+  isAutoGeneratedSeo Boolean        @default(true)
 
-  category    BlogCategory?      @relation(fields: [categoryId], references: [id])
-  references  BlogPostReference[]
-  revisions   BlogPostRevision[]
+  category   BlogCategory?       @relation(fields: [categoryId], references: [id])
+  references BlogPostReference[]
+  revisions  BlogPostRevision[]
 
   @@index([categoryId, status, publishedAt])
   @@index([status, publishedAt])
   @@map("blog_posts")
 }
+
 model BlogCategory {
   id          String         @id @default(cuid())
   name        String
@@ -3584,17 +3687,17 @@ model BlogNavItem {
 // Kept separate from your storefront's Theme/Setting models since it's a
 // different property (blog.finixmart.com.bd) with its own brand assets.
 model BlogSiteSettings {
-  id               String   @id @default(cuid())
-  siteName         String   @default("Finixmart Blog")
-  logoUrl          String?
-  faviconUrl       String?
-  tagline          String?
-  primaryColorHex  String   @default("#0F766E") // teal
-  backgroundHex    String   @default("#FAF7F2") // warm white
-  textColorHex     String   @default("#374151") // gray
-  defaultOgImage   String?
+  id                String   @id @default(cuid())
+  siteName          String   @default("Finixmart Blog")
+  logoUrl           String?
+  faviconUrl        String?
+  tagline           String?
+  primaryColorHex   String   @default("#0F766E") // teal
+  backgroundHex     String   @default("#FAF7F2") // warm white
+  textColorHex      String   @default("#374151") // gray
+  defaultOgImage    String?
   googleAnalyticsId String?
-  updatedAt        DateTime @updatedAt
+  updatedAt         DateTime @updatedAt
 
   @@map("blog_site_settings")
 }
@@ -3602,31 +3705,31 @@ model BlogSiteSettings {
 // Blog's own footer — same shape/spirit as your existing FooterSettings
 // so it feels familiar to admins, but scoped to the blog.
 model BlogFooterSettings {
-  id                    String             @id @default(cuid())
-  aboutTitle            String             @default("About Us")
-  aboutText             String
-  facebookUrl           String?
-  youtubeUrl            String?
-  instagramUrl          String?
-  linkedinUrl           String?
-  twitterUrl            String?
-  copyrightText         String
-  isActive              Boolean            @default(true)
-  createdAt             DateTime           @default(now())
-  updatedAt             DateTime           @updatedAt
-  columns               BlogFooterColumn[]
+  id            String             @id @default(cuid())
+  aboutTitle    String             @default("About Us")
+  aboutText     String
+  facebookUrl   String?
+  youtubeUrl    String?
+  instagramUrl  String?
+  linkedinUrl   String?
+  twitterUrl    String?
+  copyrightText String
+  isActive      Boolean            @default(true)
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+  columns       BlogFooterColumn[]
 
   @@map("blog_footer_settings")
 }
 
 model BlogFooterColumn {
-  id                   String              @id @default(cuid())
-  title                String
-  sortOrder            Int                 @default(0)
-  isVisible            Boolean             @default(true)
-  footerSettingsId     String
-  footerSettings       BlogFooterSettings  @relation(fields: [footerSettingsId], references: [id], onDelete: Cascade)
-  elements             BlogFooterElement[]
+  id               String              @id @default(cuid())
+  title            String
+  sortOrder        Int                 @default(0)
+  isVisible        Boolean             @default(true)
+  footerSettingsId String
+  footerSettings   BlogFooterSettings  @relation(fields: [footerSettingsId], references: [id], onDelete: Cascade)
+  elements         BlogFooterElement[]
 
   @@index([footerSettingsId, sortOrder])
   @@map("blog_footer_columns")
@@ -3645,6 +3748,7 @@ model BlogFooterElement {
   @@index([footerColumnId, sortOrder])
   @@map("blog_footer_elements")
 }
+
 model Faq {
   id         String   @id @default(cuid())
   category   String
@@ -3684,7 +3788,6 @@ model Campaign {
 
   @@map("campaigns")
 }
-
 
 model Report {
   id        String   @id @default(cuid())
@@ -3794,18 +3897,18 @@ model WalletTransaction {
 }
 
 model LoyaltyTransaction {
-  id          String                 @id @default(cuid())
-  userId      String
-  points      Int
-  type        LoyaltyTransactionType
-  description String?
-  createdAt   DateTime               @default(now())
-  user        User                   @relation(fields: [userId], references: [id])
+  id             String                 @id @default(cuid())
+  userId         String
+  points         Int
+  type           LoyaltyTransactionType
+  description    String?
+  createdAt      DateTime               @default(now())
+  user           User                   @relation(fields: [userId], references: [id])
   /// Coins (Marketing Center): order link, dedupe key and running balance (null on legacy rows).
   orderId        String?
-  idempotencyKey String? @unique
+  idempotencyKey String?                @unique
   balanceAfter   Int?
-  order          Order?  @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  order          Order?                 @relation(fields: [orderId], references: [id], onDelete: SetNull)
 
   @@map("loyalty_transactions")
 }
@@ -3972,19 +4075,20 @@ model DecorationComponentCategory {
   @@index([categoryId])
   @@map("decoration_component_categories")
 }
+
 model CampaignPage {
-  id          String                @id @default(cuid())
-  title       String
-  slug        String                @unique
-  status      DecorationStatus      @default(DRAFT)
-  heroImage   String?
-  heroTitle   String?
-  heroSubtitle String?
-  startDate   DateTime?
-  endDate     DateTime?
-  createdAt   DateTime              @default(now())
-  updatedAt   DateTime              @updatedAt
-  components  CampaignPageComponent[]
+  id                String                  @id @default(cuid())
+  title             String
+  slug              String                  @unique
+  status            DecorationStatus        @default(DRAFT)
+  heroImage         String?
+  heroTitle         String?
+  heroSubtitle      String?
+  startDate         DateTime?
+  endDate           DateTime?
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+  components        CampaignPageComponent[]
   /// Optional vendor programme (rules + registrations). Landing-page-only campaigns have none.
   marketingCampaign MarketingCampaign?
 
@@ -3995,16 +4099,16 @@ model CampaignPage {
 }
 
 model CampaignPageComponent {
-  id             String                        @id @default(cuid())
+  id             String                         @id @default(cuid())
   campaignPageId String
   type           ComponentType
-  sortOrder      Int                           @default(0)
-  isVisible      Boolean                       @default(true)
-  createdAt      DateTime                      @default(now())
-  updatedAt      DateTime                      @updatedAt
+  sortOrder      Int                            @default(0)
+  isVisible      Boolean                        @default(true)
+  createdAt      DateTime                       @default(now())
+  updatedAt      DateTime                       @updatedAt
   config         CampaignPageComponentConfig?
   products       CampaignPageComponentProduct[]
-  campaignPage   CampaignPage                  @relation(fields: [campaignPageId], references: [id], onDelete: Cascade)
+  campaignPage   CampaignPage                   @relation(fields: [campaignPageId], references: [id], onDelete: Cascade)
 
   @@index([campaignPageId, sortOrder])
   @@index([campaignPageId, isVisible])
@@ -4047,6 +4151,7 @@ model CampaignPageComponentProduct {
   @@index([productId])
   @@map("campaign_page_component_products")
 }
+
 model SupportTicket {
   id           String          @id @default(cuid())
   userId       String
@@ -4140,18 +4245,18 @@ enum ThemeMode {
 }
 
 model ThemePalette {
-  id          String   @id @default(cuid())
+  id          String                @id @default(cuid())
   name        String
   description String?
-  kind        PaletteKind   @default(CUSTOM)
-  status      PaletteStatus @default(DRAFT)
+  kind        PaletteKind           @default(CUSTOM)
+  status      PaletteStatus         @default(DRAFT)
   tokens      Json // canonical semantic token map (validated by theme-palette.validator)
   darkTokens  Json? // optional dark variant map
-  version     Int           @default(0) // bumped on each publish
+  version     Int                   @default(0) // bumped on each publish
   createdById String?
   publishedAt DateTime?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
   versions    ThemePaletteVersion[]
   assignments ThemeAssignment[]
 
@@ -4160,8 +4265,8 @@ model ThemePalette {
   @@map("theme_palettes")
 }
 
-model ThemePaletteVersion { // immutable publish history
-  id            String   @id @default(cuid())
+model ThemePaletteVersion {
+  id            String       @id @default(cuid())
   paletteId     String
   version       Int
   tokens        Json
@@ -4175,7 +4280,7 @@ model ThemePaletteVersion { // immutable publish history
   @@map("theme_palette_versions")
 }
 
-model ThemeAssignment { // which palette is live per scope
+model ThemeAssignment {
   id          String       @id @default(cuid())
   scope       ThemeScope
   scopeId     String       @default("") // "" = global; vendorId for VENDOR_STOREFRONT
@@ -4189,7 +4294,7 @@ model ThemeAssignment { // which palette is live per scope
   @@map("theme_assignments")
 }
 
-model UserThemePreference { // customers only
+model UserThemePreference {
   id        String    @id @default(cuid())
   userId    String    @unique
   mode      ThemeMode @default(SYSTEM)
@@ -4305,6 +4410,7 @@ model CheckoutSession {
   @@index([createdAt])
   @@index([status])
 }
+
 // ============================================================
 // FRAUD CHECKER PROVIDER — merge these models into your main
 // schema.prisma, then run:
@@ -4323,28 +4429,28 @@ model CheckoutSession {
 // Checker, FraudShield BD, etc.). Admin adds/edits/toggles these from
 // the admin panel — no deploy needed to swap providers.
 model FraudCheckerProvider {
-  id        String  @id @default(cuid())
+  id String @id @default(cuid())
 
   // Must match a key registered in providers/registry.ts (e.g. "nirvor",
   // "fraudbd"). This is how the code knows *which adapter* to run for
   // this row's credentials — the row itself never contains request logic.
-  slug      String  @unique
+  slug String @unique
 
   // Shown in the admin UI.
-  name      String
+  name String
 
   // Optional override of the provider's default base URL (useful for
   // sandbox/staging keys without touching code).
-  baseUrl   String?
+  baseUrl String?
 
   // Only ACTIVE providers are used at runtime. Admin can flip this off
   // instantly to pull a provider out of rotation (e.g. it's down, or the
   // bill wasn't paid) without deleting the config.
-  isActive  Boolean @default(false)
+  isActive Boolean @default(false)
 
   // Lower number = tried first. Lets admin set a primary provider with
   // others as fallback, or run several in parallel (service decides).
-  priority  Int     @default(0)
+  priority Int @default(0)
 
   // Whether a failed call to this provider should fall back to the next
   // one in priority order, or be treated as a hard failure.
@@ -4365,7 +4471,7 @@ model FraudCheckerProvider {
   // Optional FK to the admin who created this row. Admins are User rows
   // with role = ADMIN — see note above.
   createdById String?
-  createdBy   User? @relation("FraudProviderCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdBy   User?   @relation("FraudProviderCreator", fields: [createdById], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -4379,13 +4485,13 @@ model FraudCheckerProvider {
 // long it took, whether it errored. Useful for admin dashboards and for
 // deciding whether to demote a flaky provider's priority.
 model FraudCheckLog {
-  id         String   @id @default(cuid())
+  id         String               @id @default(cuid())
   providerId String
   provider   FraudCheckerProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
 
   phone        String
   success      Boolean
-  riskLevel    String?  // "low" | "medium" | "high" | "very_high" | "unknown"
+  riskLevel    String? // "low" | "medium" | "high" | "very_high" | "unknown"
   responseJson Json?
   errorMessage String?
   latencyMs    Int?
@@ -4395,11 +4501,12 @@ model FraudCheckLog {
   @@index([phone, createdAt])
   @@index([providerId, createdAt])
 }
+
 model CourierCredential {
-  id                String           @id @default(cuid())
+  id                String                   @id @default(cuid())
   courierProviderId String
   vendorId          String?
-  environment       Environment      @default(PRODUCTION)
+  environment       Environment              @default(PRODUCTION)
   clientId          String?
   clientSecret      String?
   accessToken       String?
@@ -4411,11 +4518,11 @@ model CourierCredential {
   password          String?
   storeId           String?
   merchantId        String?
-  isActive          Boolean          @default(true)
-  createdAt         DateTime         @default(now())
+  isActive          Boolean                  @default(true)
+  createdAt         DateTime                 @default(now())
   updatedAt         DateTime
-  courier_providers CourierProviders @relation(fields: [courierProviderId], references: [id], onDelete: Cascade)
-  vendors           Vendor?          @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  courier_providers CourierProviders         @relation(fields: [courierProviderId], references: [id], onDelete: Cascade)
+  vendors           Vendor?                  @relation(fields: [vendorId], references: [id], onDelete: Cascade)
   warehousePickups  WarehouseCourierPickup[]
 
   /// Platform rows (vendorId NULL) are NOT covered by this unique in PostgreSQL;
@@ -4473,6 +4580,10 @@ model CourierOrder {
   deliveryType             DeliveryType             @default(STANDARD)
   vendorOrderId            String?
   warehouseId              String?
+  /// Multi-consignment support: nth active REGULAR shipment for this
+  /// (VendorOrder, warehouse). Existing rows backfill to 1; new bookings
+  /// take max(active)+1. The partial unique index includes this column.
+  consignmentNo            Int                      @default(1)
   courier_providers        CourierProviders         @relation(fields: [courierProviderId], references: [id])
   locations                locations                @relation(fields: [deliveryLocationId], references: [id])
   order                    Order                    @relation(fields: [orderId], references: [id])
@@ -4482,6 +4593,7 @@ model CourierOrder {
   courier_tracking_history CourierTrackingHistory[]
   courierTransactions      CourierTransaction[]
   allocations              OrderItemAllocation[]
+  courierOrderItems        CourierOrderItem[]
 
   @@index([courierTrackingId])
   /// 1C-13: reconciliation lookups by deterministic provider reference.
@@ -4559,30 +4671,32 @@ model CourierPricingRules {
 }
 
 model CourierProviders {
-  id                        String                   @id
-  name                      String
-  slug                      String                   @unique
-  displayName               String?
-  description               String?
-  logo                      String?
-  isActive                  Boolean                  @default(true)
-  sandboxBaseUrl            String?
-  productionBaseUrl         String
-  authType                  CourierAuthType
-  supportsCOD               Boolean                  @default(true)
-  supportsTracking          Boolean                  @default(true)
-  supportsBulkOrder         Boolean                  @default(false)
-  supportsWebhook           Boolean                  @default(false)
-  priority                  Int                      @default(100)
-  isPreferred               Boolean                  @default(false)
-  statusMappings            Json
-  createdAt                 DateTime                 @default(now())
-  updatedAt                 DateTime
-  courier_credentials       CourierCredential[]
-  courier_orders            CourierOrder[]
-  courier_price_cache       CourierPriceCache[]
-  courier_pricing_rules     CourierPricingRules[]
-  courier_serviceable_areas CourierServicableAreas[]
+  id                         String                    @id
+  name                       String
+  slug                       String                    @unique
+  displayName                String?
+  description                String?
+  logo                       String?
+  isActive                   Boolean                   @default(true)
+  sandboxBaseUrl             String?
+  productionBaseUrl          String
+  authType                   CourierAuthType
+  supportsCOD                Boolean                   @default(true)
+  supportsTracking           Boolean                   @default(true)
+  supportsBulkOrder          Boolean                   @default(false)
+  supportsWebhook            Boolean                   @default(false)
+  priority                   Int                       @default(100)
+  isPreferred                Boolean                   @default(false)
+  statusMappings             Json
+  createdAt                  DateTime                  @default(now())
+  updatedAt                  DateTime
+  courier_credentials        CourierCredential[]
+  courier_orders             CourierOrder[]
+  courier_price_cache        CourierPriceCache[]
+  courier_pricing_rules      CourierPricingRules[]
+  courier_serviceable_areas  CourierServicableAreas[]
+  courier_provider_locations CourierProviderLocation[]
+  courier_sync_runs          CourierSyncRun[]
 
   @@index([isActive, priority])
   @@map("courier_providers")
@@ -4591,6 +4705,10 @@ model CourierProviders {
 model CourierServicableAreas {
   id                    String           @id @default(cuid())
   courierProviderId     String
+  /// Sandbox and production are separate provider catalogues: the same
+  /// internal location may map to a different provider area id per
+  /// environment, and neither may shadow the other.
+  environment           Environment      @default(SANDBOX)
   locationId            String
   courierCityId         String?
   courierZoneId         String?
@@ -4603,13 +4721,173 @@ model CourierServicableAreas {
   rawData               Json?
   lastSyncedAt          DateTime         @default(now())
   isActive              Boolean          @default(true)
+  /// Phase 1 (Courier Hub, D2): true for every row that predates the mapping
+  /// review workflow. Such rows were created by hand and were never verified
+  /// against the provider's own hierarchy, so the admin UI labels them
+  /// "Legacy — Not Verified" and they are NOT used as matching training data.
+  /// New mappings (sync matcher or admin approval) always write `false`
+  /// explicitly. The default exists so the two existing rows need no UPDATE.
+  legacyUnverified      Boolean          @default(true)
   courier_providers     CourierProviders @relation(fields: [courierProviderId], references: [id], onDelete: Cascade)
   locations             locations        @relation(fields: [locationId], references: [id])
 
-  @@unique([courierProviderId, courierAreaId])
-  @@index([courierProviderId, locationId])
+  @@unique([courierProviderId, courierAreaId, environment])
+  @@index([courierProviderId, locationId, environment])
   @@index([locationId])
   @@map("courier_serviceable_areas")
+}
+
+/// Phase 1 (Courier Hub): the provider's own location inventory, exactly as
+/// returned by its API. This is NOT a mapping and NOT an internal location —
+/// it is the raw master data a sync run fetched, kept so that unmatched
+/// provider areas stay visible, deactivation is detectable without deleting
+/// anything, and re-syncing is idempotent.
+///
+/// Identity: (courierProviderId, externalId) where externalId is the
+/// provider's own stable id (Pathao area_id, RedX area id). Providers with no
+/// stable identifier must document a fallback strategy in their adapter;
+/// Steadfast declares supportsLocationSync=false and writes nothing here.
+model CourierProviderLocation {
+  id                    String           @id @default(cuid())
+  courierProviderId     String
+  /// The environment whose sync run produced this inventory row. Sandbox and
+  /// production catalogues coexist; deactivation only ever affects the
+  /// environment of the finishing run.
+  environment           Environment      @default(SANDBOX)
+  externalId            String
+  externalParentId      String?
+  level                 String
+  name                  String
+  nameLocal             String?
+  cityExternalId        String?
+  zoneExternalId        String?
+  areaExternalId        String?
+  cityName              String?
+  zoneName              String?
+  areaName              String?
+  providerCode          String?
+  homeDeliveryAvailable Boolean          @default(true)
+  pickupAvailable       Boolean          @default(false)
+  rawData               Json?
+  /// Hash of the normalized payload — a resync with the same hash counts as
+  /// "unchanged" and performs no write beyond lastSeenAt.
+  contentHash           String?
+  firstSeenAt           DateTime         @default(now())
+  lastSeenAt            DateTime         @default(now())
+  isPresent             Boolean          @default(true)
+  deactivatedAt         DateTime?
+  lastSyncRunId         String?
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+  courier_providers     CourierProviders @relation(fields: [courierProviderId], references: [id], onDelete: Cascade)
+
+  @@unique([courierProviderId, externalId, environment])
+  @@index([courierProviderId, environment, isPresent])
+  @@index([courierProviderId, level])
+  @@map("courier_provider_locations")
+}
+
+/// Phase 1 (Courier Hub): one durable row per sync attempt. A batch commits by
+/// moving `currentCheckpoint`; a failed batch never advances it, so resume
+/// re-reads the same page. History survives restarts because it is a table.
+model CourierSyncRun {
+  id                String             @id @default(cuid())
+  courierProviderId String
+  syncType          CourierSyncType
+  status            CourierSyncStatus  @default(RUNNING)
+  initiatedBy       String?
+  environment       String             @default("SANDBOX")
+  startedAt         DateTime           @default(now())
+  completedAt       DateTime?
+  totalFetched      Int                @default(0)
+  totalCreated      Int                @default(0)
+  totalUpdated      Int                @default(0)
+  totalUnchanged    Int                @default(0)
+  totalMatched      Int                @default(0)
+  totalNeedsReview  Int                @default(0)
+  totalUnmatched    Int                @default(0)
+  totalFailed       Int                @default(0)
+  /// Phase 1 addition beyond the brief's counter list: inventory rows that
+  /// stopped being returned by a completed full sync.
+  totalDeactivated  Int                @default(0)
+  currentCheckpoint Json?
+  lastError         String?
+  resumable         Boolean            @default(true)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  courier_providers CourierProviders   @relation(fields: [courierProviderId], references: [id], onDelete: Cascade)
+  batches           CourierSyncBatch[]
+
+  @@index([courierProviderId, startedAt])
+  @@index([status])
+  @@map("courier_sync_runs")
+}
+
+/// Every credential check and every sync outcome, one row per step (manual test)
+/// or per run (sync). Deliberately has no foreign keys: the history must survive
+/// a credential or provider row being edited or removed.
+/// category values: AUTH_FAILED, RATE_LIMITED, TIMEOUT, NETWORK, BAD_URL,
+/// SERVER_ERROR, SHAPE_MISMATCH, NOT_CONFIGURED, OK.
+/// step values: TOKEN, READ_ONLY_CALL, HOST_CHECK (null for run-level rows).
+/// trigger values: MANUAL_TEST, SYNC, BOOKING, QUOTE.
+model CourierConnectionCheck {
+  id                String   @id @default(cuid())
+  courierProviderId String
+  environment       String
+  credentialId      String?
+  checkedAt         DateTime @default(now())
+  trigger           String
+  step              String?
+  ok                Boolean
+  category          String
+  httpStatus        Int?
+  latencyMs         Int?
+  hostCalled        String?
+  message           String
+  adminUserId       String?
+
+  @@index([courierProviderId, environment, checkedAt])
+  @@index([checkedAt])
+  @@map("courier_connection_checks")
+}
+
+model CourierSyncBatch {
+  id               String                 @id @default(cuid())
+  syncRunId        String
+  batchNumber      Int
+  checkpointBefore Json?
+  checkpointAfter  Json?
+  status           CourierSyncBatchStatus @default(RUNNING)
+  fetchedCount     Int                    @default(0)
+  processedCount   Int                    @default(0)
+  errorCount       Int                    @default(0)
+  errors           Json?
+  startedAt        DateTime               @default(now())
+  completedAt      DateTime?
+  syncRun          CourierSyncRun         @relation(fields: [syncRunId], references: [id], onDelete: Cascade)
+
+  @@unique([syncRunId, batchNumber])
+  @@index([syncRunId, status])
+  @@map("courier_sync_batches")
+}
+
+enum CourierSyncType {
+  LOCATIONS
+  STORES
+}
+
+enum CourierSyncStatus {
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+  PARTIAL
+}
+
+enum CourierSyncBatchStatus {
+  RUNNING
+  COMPLETED
+  FAILED
 }
 
 model CourierTrackingHistory {
@@ -4661,7 +4939,7 @@ model locations {
 }
 
 model VendorWarehouse {
-  id                   String                @id @default(cuid())
+  id                   String                   @id @default(cuid())
   vendorId             String
   locationId           String
   code                 String?
@@ -4669,25 +4947,25 @@ model VendorWarehouse {
   address              String?
   email                String?
   phone                String?
-  isDefault            Boolean               @default(false)
-  type                 WarehouseType         @default(PICKUP)
+  isDefault            Boolean                  @default(false)
+  type                 WarehouseType            @default(PICKUP)
   /// Lifecycle: false = deactivated (no NEW operational use; history intact).
   /// "Operational" is derived from existing references, never stored.
-  isActive             Boolean               @default(true)
+  isActive             Boolean                  @default(true)
   deactivatedAt        DateTime?
-  createdAt            DateTime              @default(now())
-  updatedAt            DateTime              @updatedAt
+  createdAt            DateTime                 @default(now())
+  updatedAt            DateTime                 @updatedAt
   racks                WarehouseRack[]
   courierOrders        CourierOrder[]
   allocations          OrderItemAllocation[]
   posSaleItems         PosSaleItem[]
   purchaseOrders       PurchaseOrder[]
   purchaseReceiveItems PurchaseReceiveItem[]
-  stockMovementsFrom   StockMovement[]       @relation("MovementFrom")
-  stockMovementsTo     StockMovement[]       @relation("MovementTo")
+  stockMovementsFrom   StockMovement[]          @relation("MovementFrom")
+  stockMovementsTo     StockMovement[]          @relation("MovementTo")
   holidays             WarehouseHoliday[]
-  location             locations             @relation("LocationToVendorWarehouse", fields: [locationId], references: [id])
-  vendor               Vendor                @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  location             locations                @relation("LocationToVendorWarehouse", fields: [locationId], references: [id])
+  vendor               Vendor                   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
   warehouseStock       WarehouseStock[]
   courierPickups       WarehouseCourierPickup[]
 
@@ -4904,37 +5182,39 @@ model Notification {
   @@index([type])
   @@index([isRead])
 }
+
 model AccountCodeSequence {
   id         String     @id @default(cuid())
   entityType EntityType
   entityId   String     @default("") // ADMIN-এর জন্য entityId null হয়, তাই এখানে "" sentinel ব্যবহার করা হচ্ছে —
-                                       // Postgres-এ NULL কখনো NULL-এর সাথে unique মেলে না, তাই real unique constraint কাজ করতে non-null দরকার
+  // Postgres-এ NULL কখনো NULL-এর সাথে unique মেলে না, তাই real unique constraint কাজ করতে non-null দরকার
   prefix     String
   lastNumber Int        @default(0)
 
   @@unique([entityType, entityId, prefix])
   @@map("account_code_sequences")
 }
+
 model ChartOfAccount {
-  id            String                  @id @default(cuid())
-  code          String
-  name          String
-  accountClass  AccountClass
-  accountType   AccountTypeInAccounting
-  group         AccountGroup?
-  nature        AccountNature
-  entityType    EntityType
-  entityId      String?
-  isSystem      Boolean                 @default(false)
-  isActive      Boolean                 @default(true)
-  canDelete     Boolean                 @default(true)
-  description   String?
-  createdAt     DateTime                @default(now())
-  updatedAt     DateTime                @updatedAt
-  ledgerEntries LedgerEntry[]
-  supplier      Supplier?               @relation("SupplierCOA")
- vendorPaymentAccount VendorPaymentAccount? @relation("VendorPaymentAccountCOA")
-  adminPaymentAccount  AdminPaymentAccount?  @relation("AdminPaymentAccountCOA")
+  id                   String                  @id @default(cuid())
+  code                 String
+  name                 String
+  accountClass         AccountClass
+  accountType          AccountTypeInAccounting
+  group                AccountGroup?
+  nature               AccountNature
+  entityType           EntityType
+  entityId             String?
+  isSystem             Boolean                 @default(false)
+  isActive             Boolean                 @default(true)
+  canDelete            Boolean                 @default(true)
+  description          String?
+  createdAt            DateTime                @default(now())
+  updatedAt            DateTime                @updatedAt
+  ledgerEntries        LedgerEntry[]
+  supplier             Supplier?               @relation("SupplierCOA")
+  vendorPaymentAccount VendorPaymentAccount?   @relation("VendorPaymentAccountCOA")
+  adminPaymentAccount  AdminPaymentAccount?    @relation("AdminPaymentAccountCOA")
 
   @@unique([code, entityType, entityId])
   @@index([entityType, entityId])
@@ -5086,14 +5366,14 @@ model LedgerEntry {
 }
 
 model Payment {
-  id               String                 @id @default(cuid())
-  orderId          String
-  amount           Decimal                @db.Decimal(18, 4)
-  status           PaymentStatus          @default(PENDING)
-  meta             Json?
-  createdAt        DateTime               @default(now())
-  paidAt           DateTime?
-  method           PaymentMethod
+  id                String                 @id @default(cuid())
+  orderId           String
+  amount            Decimal                @db.Decimal(18, 4)
+  status            PaymentStatus          @default(PENDING)
+  meta              Json?
+  createdAt         DateTime               @default(now())
+  paidAt            DateTime?
+  method            PaymentMethod
   // Which admin-configured gateway (SSLCommerz, EPS, ...) actually
   // processed THIS payment. Nullable so existing SSLCommerz-only rows
   // don't need a backfill. Callbacks (IPN/success/fail) must verify
@@ -5102,9 +5382,9 @@ model Payment {
   // flight, and the callback still has to be checked against the
   // gateway that actually issued it.
   paymentProviderId String?
-  paymentProvider  PaymentProvider?       @relation(fields: [paymentProviderId], references: [id])
-  order            Order                  @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  sslCommerzDetail SSLCommerzTransaction?
+  paymentProvider   PaymentProvider?       @relation(fields: [paymentProviderId], references: [id])
+  order             Order                  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  sslCommerzDetail  SSLCommerzTransaction?
 
   @@index([orderId])
   @@index([method, status])
@@ -5120,21 +5400,21 @@ model Payment {
 // uses and the one the storefront checkout UI should display.
 // ===========================================================
 model PaymentProvider {
-  id                String            @id
-  name              String            @unique
-  slug              String            @unique
-  displayName       String?
-  description       String?
-  logo              String?
-  isActive          Boolean           @default(false)
-  sandboxBaseUrl    String?
-  productionBaseUrl String
-  authType          PaymentAuthType
-  priority          Int               @default(100)
-  createdAt         DateTime          @default(now())
-  updatedAt         DateTime          @updatedAt
+  id                  String              @id
+  name                String              @unique
+  slug                String              @unique
+  displayName         String?
+  description         String?
+  logo                String?
+  isActive            Boolean             @default(false)
+  sandboxBaseUrl      String?
+  productionBaseUrl   String
+  authType            PaymentAuthType
+  priority            Int                 @default(100)
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
   payment_credentials PaymentCredential[]
-  payments          Payment[]
+  payments            Payment[]
 
   @@index([isActive])
   @@map("payment_providers")
@@ -5150,7 +5430,7 @@ model PaymentCredential {
   // header), and a cached accessToken/tokenExpiresAt from EPS's GetToken
   // API (same short-lived-bearer-token pattern as Pathao's OAuth2 creds).
   storeId           String?
-  merchantId        String?   // NEW — EPS-specific, required by InitializeEPS
+  merchantId        String? // NEW — EPS-specific, required by InitializeEPS
   storePassword     String?
   username          String?
   password          String?
@@ -5231,6 +5511,7 @@ model SSLCommerzTransaction {
   @@index([tranId, valId])
   @@map("sslcommerz_transactions")
 }
+
 model CourierTransaction {
   id                String                   @id @default(cuid())
   courierOrderId    String
@@ -5253,23 +5534,25 @@ model CourierTransaction {
 }
 
 model VendorPayable {
-  id              String    @id @default(cuid())
-  vendorId        String    @unique
-  totalSales      Decimal   @default(0) @db.Decimal(18, 2)
-  totalCommission Decimal   @default(0) @db.Decimal(18, 2)
-  totalRefunds    Decimal   @default(0) @db.Decimal(18, 2)
-  totalPayable    Decimal   @default(0) @db.Decimal(18, 2)
-  totalPaid       Decimal   @default(0) @db.Decimal(18, 2)
-  balance         Decimal   @default(0) @db.Decimal(18, 2)
-  totalOrders     Int       @default(0)
-  totalPayouts    Int       @default(0)
-  lastSaleAt      DateTime?
-  lastPayoutAt    DateTime?
-  lastRefundAt    DateTime?
-  lastSyncedAt    DateTime  @default(now())
-  nextPayoutDate  DateTime?
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  id                  String    @id @default(cuid())
+  vendorId            String    @unique
+  totalSales          Decimal   @default(0) @db.Decimal(18, 2)
+  totalCommission     Decimal   @default(0) @db.Decimal(18, 2)
+  totalRefunds        Decimal   @default(0) @db.Decimal(18, 2)
+  totalPayable        Decimal   @default(0) @db.Decimal(18, 2)
+  totalPaid           Decimal   @default(0) @db.Decimal(18, 2)
+  balance             Decimal   @default(0) @db.Decimal(18, 2)
+  totalOrders         Int       @default(0)
+  totalPayouts        Int       @default(0)
+  totalReversedAmount Decimal   @default(0) @db.Decimal(18, 2)
+  totalReversals      Int       @default(0)
+  lastSaleAt          DateTime?
+  lastPayoutAt        DateTime?
+  lastRefundAt        DateTime?
+  lastSyncedAt        DateTime  @default(now())
+  nextPayoutDate      DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 
   @@map("vendor_payables")
 }
@@ -5354,6 +5637,7 @@ model CommissionRecord {
   @@index([status])
   @@map("commission_records")
 }
+
 model CategoryCommission {
   id         String   @id @default(cuid())
   categoryId String   @unique
@@ -5362,28 +5646,28 @@ model CategoryCommission {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
-  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
 
   @@map("category_commissions")
 }
+
 model Refund {
-  id          String        @id @default(cuid())
-  orderId     String
-  amount      Decimal       @db.Decimal(18, 4)
-  reason      String?
-  status      RefundStatus  @default(PENDING)
-  createdAt   DateTime      @default(now())
-  processedAt DateTime?
+  id             String         @id @default(cuid())
+  orderId        String
+  amount         Decimal        @db.Decimal(18, 4)
+  reason         String?
+  status         RefundStatus   @default(PENDING)
+  createdAt      DateTime       @default(now())
+  processedAt    DateTime?
   // Phase 4 (H-2 / D1): database-level dedupe key (e.g. "order-cancel:<orderId>").
   // Written only when REFUND_IDEMPOTENCY_KEYS=1 — after migration
   // 20261013000000_refund_idempotency_key is applied and the client regenerated.
-  idempotencyKey String?    @unique
-  detail      RefundRecord?
-  order       Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  idempotencyKey String?        @unique
+  detail         RefundRecord?
+  order          Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  returns        VendorReturn[]
 
   @@index([orderId])
-    returns              VendorReturn[]
-
   @@map("refunds")
 }
 
@@ -5424,18 +5708,22 @@ model RefundRecord {
 }
 
 model AccountingAudit {
-  id         String      @id @default(cuid())
-  action     AuditAction
-  entityName String
-  entityId   String
-  oldData    Json?
-  newData    Json?
-  userId     String?
-  userName   String?
-  userRole   String?
-  ipAddress  String?
-  userAgent  String?
-  createdAt  DateTime    @default(now())
+  id               String      @id @default(cuid())
+  action           AuditAction
+  entityName       String
+  entityId         String
+  oldData          Json?
+  newData          Json?
+  userId           String?
+  userName         String?
+  userRole         String?
+  ipAddress        String?
+  userAgent        String?
+  /// Real initiator when the ledger actor is the system user (e.g. an
+  /// order-cancel reversal). Deliberately not an FK.
+  onBehalfOfUserId String?
+  actorSource      String?
+  createdAt        DateTime    @default(now())
 
   @@index([entityName, entityId])
   @@index([createdAt])
@@ -5470,6 +5758,8 @@ model FooterSettings {
   createdAt             DateTime       @default(now())
   updatedAt             DateTime       @updatedAt
   companyName           String
+  // Short brand statement shown under the wordmark in every footer design.
+  tagline               String?
   address               String
   email                 String
   phone1                String
@@ -5486,6 +5776,14 @@ model FooterSettings {
   whatsappUrl           String?
   copyrightText         String
   paymentBannerImage    String
+  // ── dynamic footer design ────────────────────────────────────────────────
+  // variant selects the footer composition per homepage layout
+  // ("layout_1" / "layout_2" / "layout_3"). Nullable so pre-existing rows stay
+  // valid; the storefront falls back to the layout's default design.
+  variant               String?
+  logoUrl               String?
+  // JSON map of section key -> boolean; absent keys mean "visible".
+  sectionVisibility     Json?
   isActive              Boolean        @default(true)
   columns               FooterColumn[]
 
@@ -5647,9 +5945,9 @@ model PosSale {
   stockMovements      StockMovement[]
 
   @@unique([vendorId, invoiceNo])
+  @@unique([vendorId, clientRequestId])
   @@index([vendorId, saleDate])
   @@index([vendorId, status])
-  @@unique([vendorId, clientRequestId])
   @@index([vendorId, soldByEmployeeId])
   @@map("pos_sales")
 }
@@ -5693,32 +5991,32 @@ model PosSettings {
 }
 
 model PosSubscription {
-  id              String                   @id @default(cuid())
-  vendorId        String                   @unique
-  plan            PosSubscriptionPlan      @default(TRIAL)
-  status          PosSubStatus             @default(ACTIVE)
-  startedAt       DateTime                 @default(now())
+  id              String                  @id @default(cuid())
+  vendorId        String                  @unique
+  plan            PosSubscriptionPlan     @default(TRIAL)
+  status          PosSubStatus            @default(ACTIVE)
+  startedAt       DateTime                @default(now())
   /// Authoritative end of access (null only for open-ended COMPLIMENTARY/LEGACY access).
   expiresAt       DateTime?
-  autoRenew       Boolean                  @default(false)
+  autoRenew       Boolean                 @default(false)
   /// Deprecated (Float). Prices live on PosPlan / PosSubscriptionPayment (Decimal).
   price           Float?
   billingCycle    BillingCycle?
   lastPaymentAt   DateTime?
   /// What the current access is based on. Rows that existed before the
   /// lifecycle feature are LEGACY until an admin decides otherwise.
-  source          PosSubscriptionSource    @default(LEGACY)
+  source          PosSubscriptionSource   @default(LEGACY)
   planId          String?
   suspendedAt     DateTime?
   suspendedReason String?
   /// Optimistic-concurrency counter, bumped by every lifecycle change.
-  version         Int                      @default(0)
+  version         Int                     @default(0)
   /// Set once the expiry reminder for the current expiresAt has gone out.
   reminderSentFor DateTime?
-  createdAt       DateTime                 @default(now())
-  updatedAt       DateTime                 @updatedAt
-  vendor          Vendor                   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
-  currentPlan     PosPlan?                 @relation(fields: [planId], references: [id], onDelete: SetNull)
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+  vendor          Vendor                  @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  currentPlan     PosPlan?                @relation(fields: [planId], references: [id], onDelete: SetNull)
   periods         PosSubscriptionPeriod[]
 
   @@index([status, expiresAt])
@@ -6752,6 +7050,7 @@ enum SitemapChangefreq {
   YEARLY
   NEVER
 }
+
 enum BlogPostStatus {
   DRAFT
   PUBLISHED
@@ -6783,7 +7082,6 @@ model PlatformSettings {
 
   @@map("platform_settings")
 }
-
 
 enum VendorReturnStatus {
   CONFIRMED
@@ -6823,12 +7121,12 @@ model VendorReturn {
 }
 
 model VendorReturnItem {
-  id          String       @id @default(cuid())
+  id          String   @id @default(cuid())
   returnId    String
   orderItemId String
   variantId   String
   quantity    Int
-  createdAt   DateTime     @default(now())
+  createdAt   DateTime @default(now())
 
   return    VendorReturn   @relation(fields: [returnId], references: [id], onDelete: Cascade)
   orderItem OrderItem      @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
@@ -7385,7 +7683,6 @@ model OrderItemDiscount {
   @@map("order_item_discounts")
 }
 
-
 // ============================================================
 // BUSINESS ADVISOR ANALYTICS
 // One row per recorded shopping-journey event. Written ONLY by the server:
@@ -7592,15 +7889,15 @@ enum EmailSmsActivityKind {
 /// Soft-deleted rather than removed; campaigns reference it with RESTRICT so a
 /// template can never silently vanish from history.
 model EmailSmsCampaignTemplate {
-  id          String           @id @default(cuid())
+  id          String          @id @default(cuid())
   name        String
   channel     EmailSmsChannel
   subject     String?
   body        String
   createdById String?
   deletedAt   DateTime?
-  createdAt   DateTime         @default(now())
-  updatedAt   DateTime         @updatedAt
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
 
   campaigns EmailSmsCampaign[]
 
@@ -7609,11 +7906,11 @@ model EmailSmsCampaignTemplate {
 }
 
 model EmailSmsCampaign {
-  id       String                  @id @default(cuid())
-  name     String
-  channel  EmailSmsChannel
-  type     EmailSmsCampaignType    @default(PROMOTIONAL)
-  status   EmailSmsCampaignStatus  @default(DRAFT)
+  id      String                 @id @default(cuid())
+  name    String
+  channel EmailSmsChannel
+  type    EmailSmsCampaignType   @default(PROMOTIONAL)
+  status  EmailSmsCampaignStatus @default(DRAFT)
 
   templateId           String?
   /// Immutable copy of what was sent; later template edits cannot rewrite history.
@@ -7627,7 +7924,7 @@ model EmailSmsCampaign {
   finishedAt   DateTime?
 
   /// Caller-supplied; a retried create cannot duplicate a campaign.
-  idempotencyKey String  @unique
+  idempotencyKey String    @unique
   /// Fencing token: every send/state write must match this, so a worker whose
   /// lease expired cannot overwrite the worker that replaced it.
   claimToken     String?
@@ -7640,7 +7937,7 @@ model EmailSmsCampaign {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  template   EmailSmsCampaignTemplate? @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  template   EmailSmsCampaignTemplate?   @relation(fields: [templateId], references: [id], onDelete: Restrict)
   recipients EmailSmsCampaignRecipient[]
   sends      EmailSmsCampaignSend[]
   activity   EmailSmsCampaignActivity[]
@@ -7656,18 +7953,18 @@ model EmailSmsCampaign {
 /// addressCipher = "v1:<b64 iv>:<b64 tag>:<b64 ciphertext>" (AES-256-GCM, 12-byte
 /// IV per row, key from CAMPAIGN_ADDRESS_KEY). Plaintext is never stored or logged.
 model EmailSmsCampaignRecipient {
-  id            String                @id @default(cuid())
+  id            String                  @id @default(cuid())
   campaignId    String
   source        EmailSmsRecipientSource
   /// SET NULL on user deletion: the send history survives, the account does not.
   userId        String?
   addressHash   String
   addressCipher String
-  suppressed    Boolean               @default(false)
-  createdAt     DateTime              @default(now())
+  suppressed    Boolean                 @default(false)
+  createdAt     DateTime                @default(now())
 
-  campaign EmailSmsCampaign     @relation(fields: [campaignId], references: [id], onDelete: Cascade)
-  user     User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
+  campaign EmailSmsCampaign       @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  user     User?                  @relation(fields: [userId], references: [id], onDelete: SetNull)
   sends    EmailSmsCampaignSend[]
 
   @@unique([campaignId, addressHash])
@@ -7711,12 +8008,12 @@ model EmailSmsCampaignSend {
 }
 
 model EmailSmsCampaignActivity {
-  id         String              @id @default(cuid())
+  id         String               @id @default(cuid())
   campaignId String
   kind       EmailSmsActivityKind
   message    String
   actorId    String?
-  createdAt  DateTime            @default(now())
+  createdAt  DateTime             @default(now())
 
   /// RESTRICT: the audit trail must outlive the campaign record.
   campaign EmailSmsCampaign @relation(fields: [campaignId], references: [id], onDelete: Restrict)
@@ -7728,13 +8025,13 @@ model EmailSmsCampaignActivity {
 /// Keyed HMAC of the normalised address (CAMPAIGN_ADDRESS_HASH_KEY, separate from
 /// CAMPAIGN_ADDRESS_KEY). No plaintext address is ever stored here.
 model EmailSmsSuppression {
-  id          String                       @id @default(cuid())
+  id          String                    @id @default(cuid())
   addressHash String
   channel     EmailSmsChannel
   reason      EmailSmsSuppressionReason
   source      EmailSmsSuppressionSource
   createdById String?
-  createdAt   DateTime                     @default(now())
+  createdAt   DateTime                  @default(now())
 
   events EmailSmsSuppressionEvent[]
 
@@ -7747,7 +8044,7 @@ model EmailSmsSuppression {
 /// unique index below (SQL-managed Ã¢â‚¬â€ Prisma cannot express a partial index), so a
 /// repeat delivery is counted in metrics and logged, never stored twice.
 model EmailSmsSuppressionEvent {
-  id              String                   @id @default(cuid())
+  id              String                    @id @default(cuid())
   suppressionId   String?
   addressHash     String
   channel         EmailSmsChannel
@@ -7755,7 +8052,7 @@ model EmailSmsSuppressionEvent {
   source          EmailSmsSuppressionSource
   providerEventId String?
   actorId         String?
-  createdAt       DateTime                 @default(now())
+  createdAt       DateTime                  @default(now())
 
   suppression EmailSmsSuppression? @relation(fields: [suppressionId], references: [id], onDelete: SetNull)
 
@@ -7774,12 +8071,12 @@ enum EmailSmsHashVersionState {
 }
 
 model EmailSmsHashVersion {
-  version           Int                     @id
+  version           Int                      @id
   state             EmailSmsHashVersionState @default(PENDING)
   /// True for the single version used to hash NEW rows.
-  isWriteVersion    Boolean                 @default(false)
+  isWriteVersion    Boolean                  @default(false)
   /// True while lookups must consult this version (COMPLETE or RETIRED).
-  lookupEnabled     Boolean                 @default(false)
+  lookupEnabled     Boolean                  @default(false)
   keyAlias          String
   startedAt         DateTime?
   backfillStartedAt DateTime?
@@ -7787,14 +8084,14 @@ model EmailSmsHashVersion {
   /// dual-written at insert time, so completeness is measured against a boundary.
   backfilledBefore  DateTime?
   lastProcessedId   String?
-  attempts          Int                     @default(0)
+  attempts          Int                      @default(0)
   lastError         String?
   verifiedAt        DateTime?
   verifiedById      String?
   verificationRunId String?
   notes             String?
-  createdAt         DateTime                @default(now())
-  updatedAt         DateTime                @updatedAt
+  createdAt         DateTime                 @default(now())
+  updatedAt         DateTime                 @updatedAt
 
   @@index([state])
   @@map("email_sms_hash_versions")
@@ -7945,19 +8242,19 @@ model Agent {
   createdAt         DateTime    @default(now())
   updatedAt         DateTime    @updatedAt
 
-  level          AgentLevel?               @relation(fields: [levelId], references: [id], onDelete: Restrict)
-  sessions       AgentSession[]
-  passwordResets AgentPasswordReset[]
-  mfa            AgentMfa?
+  level            AgentLevel?               @relation(fields: [levelId], references: [id], onDelete: Restrict)
+  sessions         AgentSession[]
+  passwordResets   AgentPasswordReset[]
+  mfa              AgentMfa?
   mfaRecoveryCodes AgentMfaRecoveryCode[]
-  vendorLinks    AgentVendorLink[]
-  overrides      AgentCommissionOverride[]
-  commissions    AgentCommission[]
-  wallet         AgentWallet?
-  walletTxs      AgentWalletTransaction[]
-  payoutMethods  AgentPayoutMethod[]
-  withdrawals    AgentWithdrawal[]
-  bonusAwards    AgentBonusAward[]
+  vendorLinks      AgentVendorLink[]
+  overrides        AgentCommissionOverride[]
+  commissions      AgentCommission[]
+  wallet           AgentWallet?
+  walletTxs        AgentWalletTransaction[]
+  payoutMethods    AgentPayoutMethod[]
+  withdrawals      AgentWithdrawal[]
+  bonusAwards      AgentBonusAward[]
   chatParticipants ConversationParticipant[] @relation("AgentChatParticipants")
   chatMessages     Message[]                 @relation("AgentChatMessages")
 
@@ -8191,35 +8488,35 @@ model AgentBonusAward {
 /// Order references are plain ids on purpose: this is a ledger and must
 /// survive whatever happens to the order rows.
 model AgentCommission {
-  id             String                @id @default(cuid())
-  agentId        String
-  vendorId       String
-  orderId        String
-  vendorOrderId  String
-  orderItemId    String
-  deliveryId     String
-  quantity       Int
-  baseAmount     Decimal               @db.Decimal(18, 4)
-  amount         Decimal               @db.Decimal(18, 2)
+  id               String                @id @default(cuid())
+  agentId          String
+  vendorId         String
+  orderId          String
+  vendorOrderId    String
+  orderItemId      String
+  deliveryId       String
+  quantity         Int
+  baseAmount       Decimal               @db.Decimal(18, 4)
+  amount           Decimal               @db.Decimal(18, 2)
   // ── snapshot: written once at creation, never updated ──
-  rateSource     AgentRateSource
-  rateRefId      String?
-  ratePercent    Decimal               @db.Decimal(9, 4)
-  levelId        String?
-  levelName      String?
-  holdDays       Int
-  durationMonths Int?
-  ruleSnapshot   Json
+  rateSource       AgentRateSource
+  rateRefId        String?
+  ratePercent      Decimal               @db.Decimal(9, 4)
+  levelId          String?
+  levelName        String?
+  holdDays         Int
+  durationMonths   Int?
+  ruleSnapshot     Json
   // ── lifecycle ──
-  reversedQty    Int                   @default(0)
-  reversedAmount Decimal               @default(0) @db.Decimal(18, 2)
-  status         AgentCommissionStatus @default(PENDING_CLEARANCE)
-  earnedAt       DateTime              @default(now())
-  availableAt    DateTime
+  reversedQty      Int                   @default(0)
+  reversedAmount   Decimal               @default(0) @db.Decimal(18, 2)
+  status           AgentCommissionStatus @default(PENDING_CLEARANCE)
+  earnedAt         DateTime              @default(now())
+  availableAt      DateTime
   /// Phase 7: set once when the amount is credited to the wallet ledger.
   walletCreditedAt DateTime?
-  createdAt      DateTime              @default(now())
-  updatedAt      DateTime              @updatedAt
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
 
   agent     Agent                     @relation(fields: [agentId], references: [id], onDelete: Restrict)
   reversals AgentCommissionReversal[]
@@ -8234,14 +8531,14 @@ model AgentCommission {
 }
 
 model AgentCommissionReversal {
-  id             String   @id @default(cuid())
+  id             String    @id @default(cuid())
   commissionId   String
   vendorReturnId String
   quantity       Int
-  amount         Decimal  @db.Decimal(18, 2)
+  amount         Decimal   @db.Decimal(18, 2)
   /// Phase 7: set once when debited from the wallet ledger.
   walletPostedAt DateTime?
-  createdAt      DateTime @default(now())
+  createdAt      DateTime  @default(now())
 
   commission AgentCommission @relation(fields: [commissionId], references: [id], onDelete: Restrict)
 
@@ -8307,26 +8604,26 @@ model AgentPayoutMethod {
 }
 
 model AgentWithdrawal {
-  id              String                @id @default(cuid())
-  agentId         String
-  amount          Decimal               @db.Decimal(18, 2)
-  fee             Decimal               @default(0) @db.Decimal(18, 2)
-  netAmount       Decimal               @db.Decimal(18, 2)
-  payoutMethodId  String?
-  methodSnapshot  Json
+  id               String                @id @default(cuid())
+  agentId          String
+  amount           Decimal               @db.Decimal(18, 2)
+  fee              Decimal               @default(0) @db.Decimal(18, 2)
+  netAmount        Decimal               @db.Decimal(18, 2)
+  payoutMethodId   String?
+  methodSnapshot   Json
   /// Settings in force when requested (limits, fee) — snapshot.
   settingsSnapshot Json
-  status          AgentWithdrawalStatus @default(REQUESTED)
-  clientRequestId String
-  autoApproved    Boolean               @default(false)
-  reviewedById    String?
-  reviewedAt      DateTime?
-  rejectReason    String?
-  paidById        String?
-  paidAt          DateTime?
-  transactionRef  String?
-  createdAt       DateTime              @default(now())
-  updatedAt       DateTime              @updatedAt
+  status           AgentWithdrawalStatus @default(REQUESTED)
+  clientRequestId  String
+  autoApproved     Boolean               @default(false)
+  reviewedById     String?
+  reviewedAt       DateTime?
+  rejectReason     String?
+  paidById         String?
+  paidAt           DateTime?
+  transactionRef   String?
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
 
   agent        Agent              @relation(fields: [agentId], references: [id], onDelete: Restrict)
   payoutMethod AgentPayoutMethod? @relation(fields: [payoutMethodId], references: [id], onDelete: SetNull)
@@ -8353,7 +8650,6 @@ model AgentTrainingResource {
   @@index([isPublished, category])
   @@map("agent_training_resources")
 }
-
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Subscription platform (2026-11) — dynamic plans, features, prices, offers.
@@ -8422,23 +8718,23 @@ enum SubPaymentStatus {
 
 /// A capability that plans can include (POS, Virtual Try-On, Accounting…).
 model SubscriptionFeature {
-  id          String   @id @default(cuid())
+  id          String                       @id @default(cuid())
   /// Stable key used by the backend gate, e.g. "pos", "virtual_try_on".
-  key         String   @unique
+  key         String                       @unique
   name        String
   description String?
   icon        String?
   color       String?
   category    String?
   /// Admin-defined configurable limits: [{ key, label, type: "number" | "boolean", unit?, period?: "MONTH" }]
-  limitDefs   Json     @default("[]")
+  limitDefs   Json                         @default("[]")
   /// When false the backend gate is in monitor mode for this feature (never blocks).
-  enforced    Boolean  @default(false)
-  isActive    Boolean  @default(true)
-  sortOrder   Int      @default(0)
+  enforced    Boolean                      @default(false)
+  isActive    Boolean                      @default(true)
+  sortOrder   Int                          @default(0)
   createdById String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt   DateTime                     @default(now())
+  updatedAt   DateTime                     @updatedAt
   packages    SubscriptionPackageFeature[]
   offers      VendorSubscriptionOffer[]
   usage       VendorFeatureUsage[]
@@ -8449,25 +8745,25 @@ model SubscriptionFeature {
 
 /// A subscription plan ("Smart", "Business"…). Named Package to avoid the legacy SubscriptionPlan enum.
 model SubscriptionPackage {
-  id           String               @id @default(cuid())
+  id           String                       @id @default(cuid())
   name         String
-  slug         String               @unique
+  slug         String                       @unique
   description  String?
   icon         String?
   color        String?
-  displayOrder Int                  @default(0)
-  status       SubPackageStatus     @default(DRAFT)
-  visibility   SubPackageVisibility @default(PUBLIC)
-  isPopular    Boolean              @default(false)
+  displayOrder Int                          @default(0)
+  status       SubPackageStatus             @default(DRAFT)
+  visibility   SubPackageVisibility         @default(PUBLIC)
+  isPopular    Boolean                      @default(false)
   /// Free trial length offered on first subscription (null = none).
   trialDays    Int?
   createdById  String?
-  createdAt    DateTime             @default(now())
-  updatedAt    DateTime             @updatedAt
+  createdAt    DateTime                     @default(now())
+  updatedAt    DateTime                     @updatedAt
   features     SubscriptionPackageFeature[]
   prices       SubscriptionPackagePrice[]
-  subscribers  VendorSubscription[] @relation("CurrentPackage")
-  offers       VendorSubscriptionOffer[] @relation("OfferPackage")
+  subscribers  VendorSubscription[]         @relation("CurrentPackage")
+  offers       VendorSubscriptionOffer[]    @relation("OfferPackage")
   payments     SubscriptionPayment[]
 
   @@index([status, displayOrder])
@@ -8491,18 +8787,18 @@ model SubscriptionPackageFeature {
 
 /// Admin-defined billing durations (Monthly = 1, Half-Yearly = 6, Yearly = 12, custom…).
 model SubscriptionCycle {
-  id         String   @id @default(cuid())
-  key        String   @unique
-  name       String
-  months     Int
-  isActive   Boolean  @default(true)
-  sortOrder  Int      @default(0)
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-  prices     SubscriptionPackagePrice[]
+  id            String                     @id @default(cuid())
+  key           String                     @unique
+  name          String
+  months        Int
+  isActive      Boolean                    @default(true)
+  sortOrder     Int                        @default(0)
+  createdAt     DateTime                   @default(now())
+  updatedAt     DateTime                   @updatedAt
+  prices        SubscriptionPackagePrice[]
   subscriptions VendorSubscription[]
-  offers     VendorSubscriptionOffer[]
-  payments   SubscriptionPayment[]
+  offers        VendorSubscriptionOffer[]
+  payments      SubscriptionPayment[]
 
   @@map("subscription_cycles")
 }
@@ -8632,6 +8928,7 @@ enum PayoutCycle {
   MONTHLY
   QUARTERLY
   CUSTOM
+  DAILY
 }
 
 enum PayoutBatchStatus {
@@ -8640,6 +8937,9 @@ enum PayoutBatchStatus {
   PARTIALLY_PAID
   PAID
   CANCELLED
+  PENDING_APPROVAL
+  EXPORTED
+  FAILED
 }
 
 enum PayoutItemStatus {
@@ -8648,6 +8948,59 @@ enum PayoutItemStatus {
   PAID
   HELD
   CANCELLED
+  FAILED
+  REVERSED
+}
+
+enum PayoutHoldStatus {
+  ACTIVE
+  RELEASED
+}
+
+enum PayoutHoldSource {
+  MANUAL
+  SYSTEM
+  BACKFILL
+}
+
+enum PayoutTransactionEvent {
+  INITIATED
+  SENT
+  CONFIRMED
+  FAILED
+  AMBIGUOUS
+  REVERSED
+}
+
+enum PayoutTransactionSource {
+  MANUAL
+  PROVIDER
+  BACKFILL
+}
+
+enum PayoutVerificationLevel {
+  RECORDED_ONLY
+  STATEMENT_VERIFIED
+  PROVIDER_CONFIRMED
+}
+
+enum PayoutProofType {
+  RECEIPT_IMAGE
+  RECEIPT_PDF
+  BANK_SLIP
+  TRX_ID
+}
+
+enum PayoutAccountStatus {
+  PENDING_VERIFICATION
+  VERIFIED
+  REJECTED
+  DISABLED
+}
+
+enum PayoutAccountVerificationSource {
+  MANUAL_ADMIN
+  GRANDFATHERED
 }
 
 /// Vendor-specific payout rule; any null field falls back to the default policy (platform_settings).
@@ -8676,46 +9029,78 @@ model VendorPayoutRule {
 }
 
 model PayoutBatch {
-  id           String            @id @default(cuid())
-  batchNumber  String            @unique
-  scheduledFor DateTime
-  status       PayoutBatchStatus @default(DRAFT)
-  totalAmount  Decimal           @default(0) @db.Decimal(18, 2)
-  vendorCount  Int               @default(0)
-  createdById  String?
-  approvedById String?
-  approvedAt   DateTime?
-  note         String?
-  createdAt    DateTime          @default(now())
-  updatedAt    DateTime          @updatedAt
-  items        PayoutBatchItem[]
+  id                   String            @id @default(cuid())
+  batchNumber          String            @unique
+  scheduledFor         DateTime
+  status               PayoutBatchStatus @default(DRAFT)
+  totalAmount          Decimal           @default(0) @db.Decimal(18, 2)
+  vendorCount          Int               @default(0)
+  createdById          String?
+  approvedById         String?
+  approvedAt           DateTime?
+  note                 String?
+  /// Cycle window this batch belongs to. Each vendor has exactly one cycle
+  /// (VendorPayoutRule.cycle, else the platform default) and a run only
+  /// includes vendors of that cycle.
+  cycle                PayoutCycle?
+  periodKey            String?
+  exportedById         String?
+  exportedAt           DateTime?
+  exportFormat         String?
+  exportFileHash       String?
+  approvedSnapshotHash String?
+  failedReason         String?
+  failureCode          String?
+  systemCreated        Boolean           @default(false)
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+  items                PayoutBatchItem[]
 
   @@index([status, scheduledFor])
+  @@index([cycle, periodKey])
   @@map("payout_batches")
 }
 
 model PayoutBatchItem {
-  id             String           @id @default(cuid())
-  batchId        String
-  vendorId       String
+  id                        String                @id @default(cuid())
+  batchId                   String
+  vendorId                  String
   /// Eligible amount computed from the ledger when the batch was built.
-  amount         Decimal          @db.Decimal(18, 2)
-  status         PayoutItemStatus @default(PENDING)
+  amount                    Decimal               @db.Decimal(18, 2)
+  status                    PayoutItemStatus      @default(PENDING)
   /// Snapshot of how the amount was computed (balance, delay window, open items, rule).
-  calculation    Json
-  method         String?
-  reference      String?
-  voucherId      String?
-  paidAt         DateTime?
-  paidById       String?
-  heldReason     String?
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
-  batch          PayoutBatch      @relation(fields: [batchId], references: [id], onDelete: Restrict)
-  vendor         Vendor           @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  calculation               Json
+  method                    String?
+  reference                 String?
+  voucherId                 String?
+  paidAt                    DateTime?
+  paidById                  String?
+  heldReason                String?
+  /// Resume support: the cancelled/held item this one was rebuilt from.
+  resumedFromItemId         String?
+  /// Account snapshot — the full number is never copied here. paymentAccountId
+  /// is the immutable pointer; masked fields are for display/export.
+  paymentAccountId          String?
+  paymentMethod             String?
+  paymentProviderName       String?
+  accountHolderNameSnapshot String?
+  maskedNumberSnapshot      String?
+  accountSnapshotHash       String?
+  accountSnapshotAt         DateTime?
+  paidWithoutProof          Boolean               @default(false)
+  paidWithoutProofReason    String?
+  paidWithoutProofById      String?
+  createdAt                 DateTime              @default(now())
+  updatedAt                 DateTime              @updatedAt
+  batch                     PayoutBatch           @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  vendor                    Vendor                @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  paymentAccount            VendorPaymentAccount? @relation("PayoutAccount", fields: [paymentAccountId], references: [id], onDelete: Restrict)
 
   @@unique([batchId, vendorId])
   @@index([vendorId, status])
+  @@index([vendorId, paidAt])
+  @@index([status, createdAt])
+  @@index([paymentAccountId])
   @@map("payout_batch_items")
 }
 
@@ -8733,4 +9118,116 @@ model PayoutAuditLog {
 
   @@index([entity, entityId, createdAt])
   @@map("payout_audit_logs")
+}
+
+/// Per-cycle schedule overrides. A row overrides the corresponding fields of
+/// the platform policy for one cycle; absent rows mean the existing behaviour.
+model PayoutCycleSetting {
+  id              String      @id @default(cuid())
+  cycle           PayoutCycle @unique
+  runWeekday      Int?
+  runMonthDay     Int?
+  runTimeLocal    String      @default("10:00")
+  cutoffTimeLocal String?
+  minThreshold    Decimal?    @db.Decimal(18, 2)
+  holdDays        Int?
+  active          Boolean     @default(true)
+  createdById     String?
+  updatedById     String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@map("payout_cycle_settings")
+}
+
+/// Durable hold history. PayoutBatchItem.status = HELD stays the operational
+/// state (admin/system holds only); this table records who held, why, and how
+/// it was released.
+model PayoutHold {
+  id                  String           @id @default(cuid())
+  vendorId            String
+  batchId             String?
+  itemId              String?
+  reason              String
+  heldBy              String?
+  heldAt              DateTime         @default(now())
+  status              PayoutHoldStatus @default(ACTIVE)
+  releasedBy          String?
+  releasedAt          DateTime?
+  releaseNote         String?
+  releasedIntoBatchId String?
+  source              PayoutHoldSource @default(MANUAL)
+
+  @@index([vendorId, status])
+  @@index([itemId, status])
+  @@index([batchId])
+  @@map("payout_holds")
+}
+
+/// Append-only transfer event log. A state change is a NEW row with the same
+/// attemptId, never an UPDATE. "Current state" is the latest event.
+model PayoutTransaction {
+  id                String                  @id @default(cuid())
+  attemptId         String
+  itemId            String
+  batchId           String?
+  vendorId          String
+  amount            Decimal                 @db.Decimal(18, 2)
+  method            String
+  reference         String?
+  externalRef       String?
+  event             PayoutTransactionEvent
+  source            PayoutTransactionSource @default(MANUAL)
+  verificationLevel PayoutVerificationLevel @default(RECORDED_ONLY)
+  failureCode       String?
+  failureReason     String?
+  rawResponse       Json?
+  actorUserId       String?
+  createdAt         DateTime                @default(now())
+
+  @@unique([attemptId, event])
+  @@index([itemId])
+  @@index([vendorId, createdAt])
+  @@index([event, createdAt])
+  @@map("payout_transactions")
+}
+
+/// Append-only reversal record. Corrections are new rows, never edits.
+model PayoutReversal {
+  id                String   @id @default(cuid())
+  itemId            String
+  attemptId         String?
+  batchId           String?
+  vendorId          String
+  amount            Decimal  @db.Decimal(18, 2)
+  reason            String
+  voucherId         String?
+  method            String?
+  reversalReference String?
+  reversedBy        String?
+  reversedAt        DateTime @default(now())
+  note              String?
+
+  @@index([itemId])
+  @@index([vendorId, reversedAt])
+  @@map("payout_reversals")
+}
+
+/// Append-only proof of transfer. fileKey points at private R2 storage; reads
+/// go through short-lived signed URLs, never a public URL.
+model PayoutItemProof {
+  id         String          @id @default(cuid())
+  itemId     String
+  type       PayoutProofType
+  fileKey    String?
+  fileHash   String?
+  mimeType   String?
+  byteSize   Int?
+  trxId      String?
+  note       String?
+  uploadedBy String?
+  uploadedAt DateTime        @default(now())
+
+  @@index([itemId, uploadedAt])
+  @@map("payout_item_proofs")
 }

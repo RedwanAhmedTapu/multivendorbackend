@@ -111,7 +111,7 @@ export function makeCommissionFakeDb() {
     auditLog: makeCommissionTable("auditLog"),
     vendorBadge: makeCommissionTable("vendorBadge", { defaults: () => ({ isActive: true, priority: 0 }) }),
     vendorBadgeAssignment: makeCommissionTable("vendorBadgeAssignment"),
-    badgeCommissionRule: makeCommissionTable("badgeCommissionRule", { defaults: () => ({ isActive: true, priority: 0, conditions: null, mode: "AUTOMATIC" }) }),
+    badgeCommissionRule: makeCommissionTable("badgeCommissionRule", { defaults: () => ({ isActive: true, priority: 0, conditions: null, mode: "AUTOMATIC", discountType: "FIXED_POINTS", discountValue: 0, lastRecalculatedAt: null }) }),
     badgeCategoryOverride: makeCommissionTable("badgeCategoryOverride"),
     vendorOrder: makeCommissionTable("vendorOrder"),
     review: makeCommissionTable("review"),
@@ -172,10 +172,13 @@ export function seedCommissionBase(db: any) {
     id: "BR1",
     badgeId: "B1",
     mode: "AUTOMATIC",
-    baseRate: 15,
+    baseRate: 0,
+    discountType: "FIXED_POINTS",
+    discountValue: 5,
     priority: 0,
     conditions: null,
     isActive: true,
+    lastRecalculatedAt: null,
     createdAt: now,
   });
   return now;

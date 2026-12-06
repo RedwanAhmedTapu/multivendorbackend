@@ -7,7 +7,8 @@ import { VendorProductController } from "../controllers/product.controller.vendo
 import { AdminProductController } from "../controllers/product.controller.admin.ts";
 import { BulkImportController } from "../controllers/bulkImport.controller.ts";
 import { imageUpload, videoUpload } from "../../../middlewares/upload.middleware.ts";
-import { authenticateUser, authorizeRoles } from "../../../middlewares/auth.middleware.ts";
+import { authenticateUser, authorizeRoles, optionalAuthenticateUser } from "../../../middlewares/auth.middleware.ts";
+import { ProductRecommendationController } from "../controllers/product-recommendation.controller.ts";
 import { blockVendorEmployees, requirePermission } from "../../../middlewares/permission.middleware.ts";
 
 const router = Router();
@@ -76,6 +77,9 @@ router.get("/trending", PublicProductController.getTrending);
 router.get("/best-selling", PublicProductController.getBestSelling);
 router.get("/flash-sale", PublicProductController.getFlashSale);
 router.get("/discounted", PublicProductController.getDiscounted);
+// Admin-configured recommendation resolution (priority-merged product list).
+// Registered before /:slug so "recommendations" is never read as a slug.
+router.get("/recommendations", optionalAuthenticateUser, ProductRecommendationController.resolve);
 router.post("/filter", PublicProductController.filter);
 router.get("/category/:categoryId", PublicProductController.getByCategoryId);
 router.get("/category/slug/:categorySlug", PublicProductController.getByCategorySlug);
@@ -137,6 +141,11 @@ const adminProductAccess = [
   blockVendorEmployees,
   requirePermission("productManagement"),
 ];
+
+// Recommendation source/priority configuration — registered before the
+// /admin/:id catch-alls so "recommendations-config" is never read as an id.
+router.get("/admin/recommendations-config", ...adminProductAccess, ProductRecommendationController.getConfig);
+router.put("/admin/recommendations-config", ...adminProductAccess, ProductRecommendationController.updateConfig);
 
 router.get("/admin/all", ...adminProductAccess, AdminProductController.getAll);
 router.get("/admin/pending", ...adminProductAccess, AdminProductController.getPendingApproval);

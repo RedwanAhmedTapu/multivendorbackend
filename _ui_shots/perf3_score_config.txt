@@ -1,0 +1,153 @@
+URL: http://localhost:3000/admin-dashboard/vendormanage/performance
+TABS: Scoreboard:false | Expiry queue:false | Score config:true
+
+FinixMart
+ADMIN DASHBOARD
+Dashboard
+Account Security
+Vendors
+All Vendors
+Vendor Payouts
+Commission
+Performance
+Customers
+All Customers
+Customer Reviews
+Live Chat
+Employees
+My HR
+Orders
+All Orders
+Review Queue
+Payment Reconciliation
+Refunds
+Accounting
+Categories
+Categories
+Bulk Categories
+Add Brand
+Brand Management
+Products
+All Products
+Product Recommendations
+Locations
+Courier & Shipping
+Providers
+Credentials
+Location Sync
+Mapping
+Pickup Stores
+Offers & Coupons
+All Offers
+Add Offer
+Promotions & Programmes
+Email & SMS Campaigns
+Advertisements
+Subscriptions & Memberships
+Plans & Subscriptions
+Agents
+Settings
+Themes & Layouts
+Product Card Design
+Global Color Palette
+Content
+Banners
+Campaign
+Blogs
+FAQ
+RA
+Redwan Ahmed
+01951959919
+ADMIN
+Session Active
+Logout
+Vendor performance
+
+Grades and metrics come from the nightly snapshot — never a live aggregate. Scores are informational and are not wired into commission, payouts or badges.
+
+Shadow mode — admin only
+Refresh
+Scoreboard
+Expiry queue
+Score config
+
+ACTIVE VERSION
+
+score-v1
+
+Source: default
+
+PUBLISHED
+
+Built-in default
+
+No row in vendor_performance_config
+
+MINIMUM COVERAGE
+
+40%
+
+Below this the grade is “Collecting data”
+
+AT-RISK CAP
+
+49/100
+
+Applied when KYC is past grace
+
+Vendor visibility
+
+Controlled by the server flag — the UI cannot flip it
+
+Shadow mode — admin only (vendors receive 403)
+
+Shadow mode
+
+Controlled by VENDOR_PERFORMANCE_VISIBLE_TO_VENDORS on the server.
+
+Grade bands
+
+Catalog flag below 10 qualified products
+
+A ≥ 85
+B ≥ 70
+C ≥ 50
+D ≥ 0
+At risk · capped at 49
+Collecting data · coverage < 40%
+Order
+Group weight 30%
+METRIC	WEIGHT	SCALE	THRESHOLD
+Accept rate	40%	linear	Full score at ≥ 95% · 0 at 70%
+Median accept time	20%	linear	Full score at ≤ 30 min · 0 at 240 min
+On-time dispatch	30%	linear	Full score at ≥ 95% · 0 at 70%
+Vendor-fault cancel rate	10%	linear	Full score at ≤ 1% · 0 at 10%
+Catalog
+Group weight 20%
+METRIC	WEIGHT	SCALE	THRESHOLD
+Qualified products	50%	cap	Target 10
+Avg completeness	50%	identity	Score = value (0–100%)
+Customer experience
+Group weight 15%
+METRIC	WEIGHT	SCALE	THRESHOLD
+Average rating	40%	linear	Full score at ≥ 4.5 · 0 at 3
+Return rate	30%	linear	Full score at ≤ 3% · 0 at 15%
+Refund rate	30%	linear	Full score at ≤ 3% · 0 at 15%
+Sales
+Group weight 15%
+METRIC	WEIGHT	SCALE	THRESHOLD
+Revenue growth	50%	linear	Full score at ≥ 10% · 0 at -30%
+Repeat buyer rate	50%	linear	Full score at ≥ 20% · 0 at 0%
+Compliance
+Group weight 15%
+METRIC	WEIGHT	SCALE	THRESHOLD
+KYC weight valid	100%	identity	Score = value (0–100%)
+Activity
+Group weight 5%
+METRIC	WEIGHT	SCALE	THRESHOLD
+Active days (30)	50%	linear	Full score at ≥ 20 days · 0 at 0 days
+Days since last login	50%	linear	Full score at ≤ 2 days · 0 at 14 days
+
+Group weights sum to 100 · metric weights per group sum to 100 · publishing creates a new version and keeps older rows for audit.
+
+Publish new version

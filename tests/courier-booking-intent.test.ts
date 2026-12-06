@@ -24,6 +24,13 @@ import courierService, {
   BOOKING_CONFIRM_FAILED,
 } from "../src/services/courier.service.ts";
 import { prismaDirect } from "../src/config/prisma.ts";
+import { setActiveEnvironmentReaderForTests } from "../src/modules/courier/active-environment.ts";
+
+// The booking state machine is provider-agnostic, but these fixtures book
+// Steadfast, which exists only in PRODUCTION. The live environment now
+// defaults to SANDBOX (see courier-booking-environment.test.ts), so pin
+// PRODUCTION here to keep the state-machine behaviour under test.
+setActiveEnvironmentReaderForTests(async () => ({ value: "PRODUCTION" }));
 
 // ── in-memory courier_orders ────────────────────────────────────────────────
 

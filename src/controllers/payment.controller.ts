@@ -130,9 +130,9 @@ export class PaymentController {
    */
   static async ipn(req: Request, res: Response) {
     try {
-      const { val_id, tran_id, merchantTransactionId, invoice_number, status, trx_status, amount, trx_amount } = req.body ?? {};
-      const transactionId = tran_id || merchantTransactionId || invoice_number;
-      console.log("IPN Received:", { val_id, transactionId, status: status ?? trx_status, amount: amount ?? trx_amount });
+      const { val_id } = req.body ?? {};
+      const transactionId = await paymentGatewayService.resolveCallbackTransactionId(req.body ?? {});
+      console.log("IPN Received:", { val_id, transactionId });
 
       if (!transactionId) {
         return res.status(400).send("Missing transaction identifier");
@@ -184,18 +184,27 @@ export class PaymentController {
   static async success(req: Request, res: Response) {
     try {
       // SSLCommerz posts tran_id in the body; EPS returns to successUrl
-      // with query-string data instead (per their "Additional instruction"
-      // note) — accept either.
+      // with query-string data (param names/casing aren't guaranteed) —
+      // resolve whichever gateway actually issued the transaction.
       const val_id = req.body?.val_id;
-      const transactionId = req.body?.tran_id || req.query?.merchantTransactionId || req.query?.tran_id;
+      const params = { ...(req.query ?? {}), ...(req.body ?? {}) } as Record<string, unknown>;
+      const transactionId = await paymentGatewayService.resolveCallbackTransactionId(params);
 
       if (!transactionId) {
         return res.redirect(`${process.env.FRONTEND_URL}/payment/failed`);
       }
 
-      await paymentGatewayService.verifyAndConfirmByTransactionId(String(transactionId), { valId: val_id });
-
-      res.redirect(`${process.env.FRONTEND_URL}/payment/success?tran_id=${transactionId}`);
+      try {
+        await paymentGatewayService.verifyAndConfirmByTransactionId(String(transactionId), { valId: val_id });
+        res.redirect(`${process.env.FRONTEND_URL}/payment/success?tran_id=${encodeURIComponent(String(transactionId))}`);
+      } catch (verifyError) {
+        // Verification was inconclusive or the gateway reported a final
+        // failure — either way the PERSISTED state decides what the customer
+        // sees. Always carry tran_id so the result screen can look the
+        // payment up and keep re-verifying instead of showing "not found".
+        console.error("Success verify failed:", verifyError);
+        res.redirect(`${process.env.FRONTEND_URL}/payment/failed?tran_id=${encodeURIComponent(String(transactionId))}`);
+      }
     } catch (error) {
       console.error("Success Handler Error:", error);
       res.redirect(`${process.env.FRONTEND_URL}/payment/failed`);
@@ -204,9 +213,11 @@ export class PaymentController {
 
   static async fail(req: Request, res: Response) {
     try {
-      const transactionId = req.body?.tran_id || req.query?.merchantTransactionId;
+      const params = { ...(req.query ?? {}), ...(req.body ?? {}) } as Record<string, unknown>;
+      const transactionId = await paymentGatewayService.resolveCallbackTransactionId(params);
+      if (!transactionId) return res.redirect(`${process.env.FRONTEND_URL}/payment/failed`);
       await paymentGatewayService.markFailedOrCancelled(String(transactionId), "FAILED");
-      res.redirect(`${process.env.FRONTEND_URL}/payment/failed?tran_id=${transactionId}`);
+      res.redirect(`${process.env.FRONTEND_URL}/payment/failed?tran_id=${encodeURIComponent(String(transactionId))}`);
     } catch (error) {
       console.error("Fail Handler Error:", error);
       res.redirect(`${process.env.FRONTEND_URL}/payment/failed`);
@@ -215,9 +226,11 @@ export class PaymentController {
 
   static async cancel(req: Request, res: Response) {
     try {
-      const transactionId = req.body?.tran_id || req.query?.merchantTransactionId;
+      const params = { ...(req.query ?? {}), ...(req.body ?? {}) } as Record<string, unknown>;
+      const transactionId = await paymentGatewayService.resolveCallbackTransactionId(params);
+      if (!transactionId) return res.redirect(`${process.env.FRONTEND_URL}/payment/cancelled`);
       await paymentGatewayService.markFailedOrCancelled(String(transactionId), "CANCELLED");
-      res.redirect(`${process.env.FRONTEND_URL}/payment/cancelled?tran_id=${transactionId}`);
+      res.redirect(`${process.env.FRONTEND_URL}/payment/cancelled?tran_id=${encodeURIComponent(String(transactionId))}`);
     } catch (error) {
       console.error("Cancel Handler Error:", error);
       res.redirect(`${process.env.FRONTEND_URL}/payment/cancelled`);
@@ -234,8 +247,19 @@ export class PaymentController {
     try {
       const user = (req as any).user;
       if (!user?.rawId) return res.status(401).json({ success: false, message: "Unauthorized" });
-      const result = await paymentService.getCustomerPaymentResult(String(req.params.transactionId ?? ""), user.rawId);
+      let result = await paymentService.getCustomerPaymentResult(String(req.params.transactionId ?? ""), user.rawId);
       if (!result) return res.status(404).json({ success: false, message: "Payment not found" });
+      // Self-healing: while the payment is still PENDING, re-verify it with
+      // the gateway (throttled inside). Covers a success callback that
+      // arrived before the gateway finished finalising — or whose verify
+      // call failed — so the customer isn't stuck on "not completed".
+      if (result.state === "PENDING" && result.method === "EPS") {
+        await paymentGatewayService.reverifyPendingGatewayPayment(String(req.params.transactionId)).catch((e) =>
+          console.error("Payment result reverify failed:", e?.message ?? e),
+        );
+        result = await paymentService.getCustomerPaymentResult(String(req.params.transactionId ?? ""), user.rawId);
+        if (!result) return res.status(404).json({ success: false, message: "Payment not found" });
+      }
       return res.json({ success: true, data: result });
     } catch (error: any) {
       console.error("Get Payment Result Error:", error);

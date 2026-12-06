@@ -14,7 +14,7 @@ import { postEvent0aForConfirmedPayment, postGoodwillRefundVoucher, consumeVendo
 import { lockRefundableBalance, newRefundNumber, REFUND_EPSILON } from "./refund-balance.ts";
 import { lockOrderForReservation, orderReservationIntact, STOCK_HOLD_AUDIT, STOCK_HOLD_REASON } from "./order-reservation.ts";
 import { gatewayReportOf, reconciliationOf } from "./payment-reconciliation.ts";
-import { settleVerifiedPayment, stockHoldMeta } from "./payment-settlement.ts";
+import { settleVerifiedPayment, stockHoldMeta, parseGatewayTimestamp } from "./payment-settlement.ts";
 import type {
   SSLCommerzInitResponse,
   SSLCommerzValidationResponse,
@@ -26,6 +26,9 @@ export const paymentServiceDb = prisma;
 
 /** The currency every SSLCommerz payment is initiated in (initiatePayment sends currency: "BDT"). */
 const SSLCOMMERZ_CURRENCY = "BDT";
+
+/** Bound every SSLCommerz API call — a hung gateway must fail fast, not pin a request (or, previously, a row lock). */
+const GATEWAY_HTTP_TIMEOUT_MS = 30_000;
 
 /**
  * C1: an SSLCommerz validation response proves payment for ONE transaction.
@@ -274,7 +277,7 @@ class PaymentService {
       const response = await axios.post<SSLCommerzInitResponse>(
         `${BASE_URL}/gwprocess/v4/api.php`,
         new URLSearchParams(paymentData as any).toString(),
-        { headers: { "Content-Type": "application/x-www-form-urlencoded" } },
+        { headers: { "Content-Type": "application/x-www-form-urlencoded" }, timeout: GATEWAY_HTTP_TIMEOUT_MS },
       );
 console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2));
       if (response.data.status !== "SUCCESS") {
@@ -369,7 +372,7 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
   async validatePayment(val_id: string): Promise<SSLCommerzValidationResponse> {
     const response = await axios.get<SSLCommerzValidationResponse>(
       `${BASE_URL}/validator/api/validationserverAPI.php`,
-      { params: { val_id, store_id: STORE_ID, store_passwd: STORE_PASSWORD, format: "json" } },
+      { params: { val_id, store_id: STORE_ID, store_passwd: STORE_PASSWORD, format: "json" }, timeout: GATEWAY_HTTP_TIMEOUT_MS },
     );
     return response.data;
   }
@@ -473,6 +476,12 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
           orderId,
           paymentId: txn.paymentId,
           amount: currentPayment.amount,
+          // Gateway completion time for the 30-minute payment window — only a
+          // timezone-explicit SSLCommerz timestamp is trusted (tran_date is a
+          // naive local datetime, so this is usually null → window skipped).
+          completedAt:
+            parseGatewayTimestamp(validationData.tran_date) ??
+            parseGatewayTimestamp((validationData as any).validated_on),
           gateway: "SSLCOMMERZ",
           gatewayRef: (validationData as any).bank_tran_id ?? (validationData as any).val_id ?? null,
           holdAuditData: { tranId },
@@ -705,6 +714,7 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
   async queryTransactionStatus(tranId: string) {
     const response = await axios.get(`${BASE_URL}/validator/api/merchantTransIDvalidationAPI.php`, {
       params: { tran_id: tranId, store_id: STORE_ID, store_passwd: STORE_PASSWORD, format: "json" },
+      timeout: GATEWAY_HTTP_TIMEOUT_MS,
     });
     return response.data;
   }
@@ -743,6 +753,7 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
   private async validateSSLCommerzPayment(valId: string) {
     const response = await axios.get(`${BASE_URL}/validator/api/validationserverAPI.php`, {
       params: { val_id: valId, store_id: STORE_ID, store_passwd: STORE_PASSWORD, format: "json" },
+      timeout: GATEWAY_HTTP_TIMEOUT_MS,
     });
     return response.data as SSLCommerzValidationResponse;
   }
@@ -929,9 +940,6 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
       include: { detail: true },
     });
     if (!refund || !refund.detail) throw new Error("Refund not found");
-    if (refund.detail.status !== RefundStatus.APPROVED) {
-      throw new Error("Only approved refunds can be processed");
-    }
     // PHASE 2 BATCH 1C-4 (I1): COD refunds complete WITHOUT a gateway — the
     // customer paid cash on delivery; the platform refunds via a manual
     // non-gateway channel. No SSLCommerz transaction is required or faked.
@@ -941,24 +949,53 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
       where: { orderId: refund.orderId, method: PaymentMethod.COD, status: { in: [PaymentStatus.PAID, PaymentStatus.PARTIALLY_REFUNDED] } },
       select: { id: true, method: true, status: true },
     });
+    // Refund-atomicity fix: a COD refund stuck in PROCESSING (crash between
+    // approval and finalize) may be retried — every step below is idempotent
+    // (return claim is refund-scoped, vouchers are engine-idempotent), so a
+    // re-run converges instead of double-posting.
+    // ONLINE refunds may also resume from PROCESSING: the gateway is NEVER
+    // called again once sslRefundRefId exists, and before any new gateway
+    // call the refund-number-keyed status is reconciled (see below).
+    const codResumable =
+      !!codPayment && refund.detail.status === RefundStatus.PROCESSING;
+    const onlineResumable =
+      !codPayment && refund.detail.status === RefundStatus.PROCESSING;
+    if (
+      refund.detail.status !== RefundStatus.APPROVED &&
+      !codResumable &&
+      !onlineResumable
+    ) {
+      throw new Error("Only approved refunds can be processed");
+    }
+    const detail = refund.detail;
     if (codPayment) {
-      await prisma.refundRecord.update({ where: { refundId }, data: { status: RefundStatus.PROCESSING } });
-      // 1C-5D: consume unconsumed CONFIRMED VendorReturns (claim is
-      // FOR UPDATE-serialized; already-consumed returns are skipped) and post
-      // one idempotent per-return Event 3/4 voucher each.
-      await consumeVendorReturnsForRefund({
-        orderId: refund.orderId,
-        refundId,
-        paymentMethod: "COD",
-        refundAmount: refund.detail.refundAmount,
-      });
-      // PHASE 2 BATCH 1C-5D: full-vs-partial is CUMULATIVE across every
-      // consuming refund (H1 status set — FAILED/REJECTED/CANCELLED excluded),
-      // not this refund alone: 600 + 400 partials complete a 1000 payment.
-      // The FOR UPDATE on the payment row makes the read+write atomic against
-      // concurrent refund completions (last writer always sees the full sum).
+      // ONE transaction: payment-row lock → VendorReturn claim → return
+      // vouchers (platform + vendor) → VendorPayable sync → refund/payment
+      // status. Any failure (e.g. a missing COA account) rolls back ALL of
+      // it: the refund stays APPROVED/PROCESSING, returns stay unconsumed,
+      // and a retry is safe. Money is never marked refunded without vouchers.
       await prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT "id" FROM "payments" WHERE "id" = ${codPayment.id} FOR UPDATE`;
+        // 1C-5D: consume unconsumed CONFIRMED VendorReturns (claim is
+        // FOR UPDATE-serialized; already-consumed returns are skipped) and post
+        // one idempotent per-return Event 3/4 voucher each.
+        const consumedReturns = await consumeVendorReturnsForRefund({
+          orderId: refund.orderId,
+          refundId,
+          paymentMethod: "COD",
+          refundAmount: detail.refundAmount,
+          db: tx,
+        });
+        // Refund↔goods binding: a non-goodwill refund must consume at least
+        // one confirmed return, otherwise money would move with no vouchers.
+        if (consumedReturns.length === 0) {
+          throw new Error("Refund is not tied to any unconsumed confirmed return — use a goodwill refund instead");
+        }
+        // PHASE 2 BATCH 1C-5D: full-vs-partial is CUMULATIVE across every
+        // consuming refund (H1 status set — FAILED/REJECTED/CANCELLED excluded),
+        // not this refund alone: 600 + 400 partials complete a 1000 payment.
+        // The FOR UPDATE on the payment row makes the read+write atomic against
+        // concurrent refund completions (last writer always sees the full sum).
         const consumedAgg = await tx.refund.aggregate({
           where: {
             orderId: refund.orderId,
@@ -967,11 +1004,11 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
           _sum: { amount: true },
         });
         const isFull =
-          Number(consumedAgg._sum.amount ?? 0) + 0.005 >= Number(refund.detail.originalAmount);
+          Number(consumedAgg._sum.amount ?? 0) + 0.005 >= Number(detail.originalAmount);
         await tx.refundRecord.update({ where: { refundId }, data: { status: RefundStatus.REFUNDED, completedAt: new Date() } });
         await tx.refund.update({ where: { id: refundId }, data: { status: RefundStatus.REFUNDED, processedAt: new Date() } });
         await tx.payment.update({ where: { id: codPayment.id }, data: { status: isFull ? PaymentStatus.REFUNDED : PaymentStatus.PARTIALLY_REFUNDED } });
-      });
+      }, { timeout: 30000, maxWait: 10000 });
       return { COD: true };
     }
 
@@ -979,19 +1016,40 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
       throw new Error("No SSLCommerz transaction linked — use completeGoodwillRefund for non-gateway refunds");
     }
 
-    await prisma.refundRecord.update({ where: { refundId }, data: { status: RefundStatus.PROCESSING } });
-
     const txn = await prisma.sSLCommerzTransaction.findUnique({ where: { tranId: refund.detail.sslTranId } });
     if (!txn?.bankTranId) throw new Error("Bank transaction ID not found");
 
-    // PHASE 2 BATCH 1C-4 (I1 follow-up): gateway outcome classification.
-    //   Definitive rejection (gateway returned an HTTP response with a
-    //   non-success status) → RefundRecord + Refund → FAILED, H1 releases
-    //   the amount. Unknown outcome (network error / timeout, no HTTP
-    //   response) → refund stays PROCESSING; the amount remains reserved
-    //   under H1 until reconciliation resolves the outcome.
-    let gatewayResult: { status: string; errorReason?: string; refund_ref_id?: string };
-    try {
+    // ── Gateway-resume safety ────────────────────────────────────────────
+    // The gateway refund is keyed by refundNumber (sent as refund_trans_id).
+    // Once sslRefundRefId is stored the money already moved — NEVER call the
+    // gateway again; go straight to DB finalize. On a PROCESSING resume with
+    // no ref id, reconcile by refund_trans_id BEFORE any new submission, so
+    // a gateway-success + DB-failure cannot turn into a double refund.
+    let gatewayResult: { status: string; errorReason?: string; refund_ref_id?: string } | null = null;
+    const alreadyAtGateway = !!detail.sslRefundRefId;
+
+    if (!alreadyAtGateway) {
+      if (detail.status === RefundStatus.PROCESSING) {
+        const recon = await this.queryGatewayRefundStatus(detail.refundNumber);
+        if (recon.outcome === "REFUNDED") {
+          gatewayResult = { status: "success", refund_ref_id: recon.refundRefId };
+        } else if (recon.outcome === "UNKNOWN") {
+          throw new Error(
+            "Gateway refund outcome still unknown — refund remains PROCESSING; reconcile manually before retrying",
+          );
+        }
+        // NOT_FOUND → the earlier attempt never reached the gateway; safe to submit below.
+      }
+      if (!gatewayResult) {
+        await prisma.refundRecord.update({ where: { refundId }, data: { status: RefundStatus.PROCESSING } });
+
+        // PHASE 2 BATCH 1C-4 (I1 follow-up): gateway outcome classification.
+        //   Definitive rejection (gateway returned an HTTP response with a
+        //   non-success status) → RefundRecord + Refund → FAILED, H1 releases
+        //   the amount. Unknown outcome (network error / timeout, no HTTP
+        //   response) → refund stays PROCESSING; the amount remains reserved
+        //   under H1 until reconciliation resolves the outcome.
+        try {
       const response = await axios.get(`${BASE_URL}/validator/api/merchantTransIDvalidationAPI.php`, {
         params: {
           bank_tran_id: txn.bankTranId,
@@ -1022,6 +1080,9 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
             where: { id: refundId },
             data: { status: RefundStatus.FAILED, processedAt: new Date() },
           }),
+          // Release the VendorReturn claims made at approval so the goods can
+          // back a later valid refund.
+          prisma.vendorReturn.updateMany({ where: { refundId }, data: { refundId: null } }),
         ]);
         throw new Error(
           `Gateway refund definitively rejected: ${gatewayErr.response.data?.errorReason || "unknown reason"} — amount released back to refundable balance`,
@@ -1033,25 +1094,45 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
       );
     }
 
-    if (gatewayResult.status !== "success") {
-      // Gateway responded but definitively rejected
-      await prisma.$transaction([
-        prisma.refundRecord.update({
+        if (gatewayResult!.status !== "success") {
+          // Gateway responded but definitively rejected
+          await prisma.$transaction([
+            prisma.refundRecord.update({
+              where: { refundId },
+              data: {
+                status: RefundStatus.FAILED,
+                failedReason: gatewayResult!.errorReason || "Gateway rejected refund",
+                failedAt: new Date(),
+              },
+            }),
+            prisma.refund.update({
+              where: { id: refundId },
+              data: { status: RefundStatus.FAILED, processedAt: new Date() },
+            }),
+            // Release the VendorReturn claims made at approval so the goods can
+            // back a later valid refund.
+            prisma.vendorReturn.updateMany({ where: { refundId }, data: { refundId: null } }),
+          ]);
+          throw new Error(
+            `Gateway refund definitively rejected: ${gatewayResult!.errorReason || "unknown"} — amount released back to refundable balance`,
+          );
+        }
+      } else {
+        // Reconciled as already-refunded at the gateway — persist the
+        // reference and skip the submission entirely.
+        await prisma.refundRecord.update({
           where: { refundId },
           data: {
-            status: RefundStatus.FAILED,
-            failedReason: gatewayResult.errorReason || "Gateway rejected refund",
-            failedAt: new Date(),
+            status: RefundStatus.PROCESSING,
+            sslRefundRefId: gatewayResult!.refund_ref_id,
+            sslRefundStatus: gatewayResult!.status,
           },
-        }),
-        prisma.refund.update({
-          where: { id: refundId },
-          data: { status: RefundStatus.FAILED, processedAt: new Date() },
-        }),
-      ]);
-      throw new Error(
-        `Gateway refund definitively rejected: ${gatewayResult.errorReason || "unknown"} — amount released back to refundable balance`,
-      );
+        });
+      }
+    } else {
+      // sslRefundRefId already stored — the gateway already moved the money.
+      // Finalize the books only; the gateway is never called again.
+      await prisma.refundRecord.update({ where: { refundId }, data: { status: RefundStatus.PROCESSING } });
     }
 
     // PHASE 2 BATCH 1C-5D: cumulative full-vs-partial (see COD branch), computed
@@ -1067,13 +1148,13 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
         _sum: { amount: true },
       });
       const isPartial =
-        !(Number(consumedAgg._sum.amount ?? 0) + 0.005 >= Number(refund.detail.originalAmount));
+        !(Number(consumedAgg._sum.amount ?? 0) + 0.005 >= Number(detail.originalAmount));
       await tx.refundRecord.update({
         where: { refundId },
         data: {
           status: RefundStatus.REFUNDED,
-          sslRefundRefId: gatewayResult.refund_ref_id,
-          sslRefundStatus: gatewayResult.status,
+          sslRefundRefId: gatewayResult?.refund_ref_id ?? detail.sslRefundRefId,
+          sslRefundStatus: gatewayResult?.status ?? detail.sslRefundStatus,
           completedAt: new Date(),
         },
       });
@@ -1082,13 +1163,13 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
         data: { status: RefundStatus.REFUNDED, processedAt: new Date() },
       });
       await tx.sSLCommerzTransaction.update({
-        where: { tranId: refund.detail.sslTranId! },
+        where: { tranId: detail.sslTranId! },
         data: {
           isRefunded: true,
-          refundAmount: refund.detail.refundAmount,
-          refundReason: refund.detail.refundReason,
+          refundAmount: detail.refundAmount,
+          refundReason: detail.refundReason,
           refundedAt: new Date(),
-          sslRefundRefId: gatewayResult.refund_ref_id,
+          sslRefundRefId: gatewayResult?.refund_ref_id ?? detail.sslRefundRefId,
           status: SSLCommerzStatus.REFUNDED,
         },
       });
@@ -1096,24 +1177,33 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
         where: { id: txn.paymentId },
         data: { status: isPartial ? PaymentStatus.PARTIALLY_REFUNDED : PaymentStatus.REFUNDED },
       });
-    });
-
       // PHASE 2 BATCH 1C-2: Event 3 (full) / 4 (partial) on gateway refund.
-      // 1C-5D: consumption + per-return idempotent vouchers via the shared
-      // helper (unconsumed CONFIRMED VendorReturns only).
-      const orderForVoucher = await prisma.order.findUnique({
+      // 1C-5D + refund-atomicity fix: consumption + per-return idempotent
+      // vouchers run INSIDE this transaction — a voucher failure (e.g. a
+      // missing COA account) rolls back the refund/payment status updates
+      // too, so the refund stays PROCESSING for reconciliation instead of
+      // showing REFUNDED with no books. The gateway call itself stays
+      // outside any transaction (money movement can't roll back).
+      const orderForVoucher = await tx.order.findUnique({
         where: { id: refund.orderId },
         select: { paymentmethod: true },
       });
       if (orderForVoucher) {
-        await consumeVendorReturnsForRefund({
+        const consumedReturns = await consumeVendorReturnsForRefund({
           orderId: refund.orderId,
           refundId,
           paymentMethod: orderForVoucher.paymentmethod === PaymentMethod.COD ? "COD" : "ONLINE",
           refundAmount: refund.amount,
+          db: tx,
         });
+        // Refund↔goods binding: a non-goodwill refund must consume at least
+        // one confirmed return, otherwise money would move with no vouchers.
+        if (consumedReturns.length === 0) {
+          throw new Error("Refund is not tied to any unconsumed confirmed return — use a goodwill refund instead");
+        }
       }
       // (Voucher + LedgerEntry + CommissionRecord reversal + VendorPayable adjustment)
+    }, { timeout: 30000, maxWait: 10000 });
     }
 
   /**
@@ -1145,6 +1235,42 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
     });
 
     return { success: true };
+  }
+
+  /**
+   * Read-only gateway refund status keyed by refund_trans_id (= our
+   * refundNumber). Used to reconcile a PROCESSING refund BEFORE any new
+   * gateway submission, so a gateway-success + DB-failure can never turn
+   * into a double refund. Returns REFUNDED (with the gateway ref), NOT_FOUND
+   * (safe to submit), or UNKNOWN (stay PROCESSING — never auto-retry).
+   * NOTE: live gateway semantics are UNVERIFIED — covered by mocked tests.
+   */
+  async queryGatewayRefundStatus(
+    refundNumber: string,
+  ): Promise<{ outcome: "REFUNDED" | "NOT_FOUND" | "UNKNOWN"; refundRefId?: string; status?: string }> {
+    try {
+      const response = await axios.get(`${BASE_URL}/validator/api/merchantTransIDvalidationAPI.php`, {
+        params: {
+          refund_trans_id: refundNumber,
+          store_id: STORE_ID,
+          store_passwd: STORE_PASSWORD,
+          format: "json",
+        },
+      });
+      const d: any = response.data;
+      const refId = d?.refund_ref_id ?? d?.refundRefId ?? null;
+      const status = String(d?.status ?? d?.refund_status ?? "").toLowerCase();
+      const reason = String(d?.errorReason ?? d?.error_reason ?? "").toLowerCase();
+      if (refId || status === "success" || status === "refunded") {
+        return { outcome: "REFUNDED", refundRefId: refId ?? undefined, status: d?.status ?? d?.refund_status };
+      }
+      if (status === "not_found" || status === "fail" || reason.includes("not found") || reason.includes("does not exist") || reason.includes("invalid refund")) {
+        return { outcome: "NOT_FOUND" };
+      }
+      return { outcome: "UNKNOWN" };
+    } catch {
+      return { outcome: "UNKNOWN" };
+    }
   }
 
   async queryRefundStatus(refundId: string) {

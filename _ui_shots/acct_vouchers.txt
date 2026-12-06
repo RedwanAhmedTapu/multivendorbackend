@@ -1,0 +1,128 @@
+URL: http://localhost:3000/admin-dashboard/accounting?tab=vouchers
+
+FinixMart
+ADMIN DASHBOARD
+Dashboard
+Account Security
+Vendors
+All Vendors
+Vendor Payouts
+Commission
+Performance
+Customers
+All Customers
+Customer Reviews
+Live Chat
+Employees
+My HR
+Orders
+All Orders
+Review Queue
+Payment Reconciliation
+Refunds
+Accounting
+Categories
+Categories
+Bulk Categories
+Add Brand
+Brand Management
+Products
+All Products
+Product Recommendations
+Locations
+Courier & Shipping
+Providers
+Credentials
+Location Sync
+Mapping
+Pickup Stores
+Offers & Coupons
+All Offers
+Add Offer
+Promotions & Programmes
+Email & SMS Campaigns
+Advertisements
+Subscriptions & Memberships
+Plans & Subscriptions
+Agents
+Settings
+Themes & Layouts
+Product Card Design
+Global Color Palette
+Content
+Banners
+Campaign
+Blogs
+FAQ
+RA
+Redwan Ahmed
+01951959919
+ADMIN
+Session Active
+Logout
+Accounting
+
+Platform ledger, vouchers, accounts and reports
+
+06 Dec 2026
+Overview
+Vouchers
+New Voucher
+Chart of Accounts
+Periods
+Trial Balance
+Ledger
+Vouchers
+
+48 vouchers in the ledger
+
+Export
+New voucher
+All statuses
+Draft
+Posted
+Reversed
+Cancelled
+All types
+Receipt
+Payment
+Journal
+Sales
+Purchase
+Expense
+Delivery
+Commission
+Settlement
+Refund
+Payout
+Opening
+Closing
+VOUCHER #	DATE	TYPE	NARRATION	AMOUNT	STATUS	ACTIONS
+REF26120002	06 Dec 2026	REFUND	Goodwill refund — Order #cmxap6rgu009bo0p0dxgfk1gy	৳ 100.00	Posted	
+
+RET26120006	06 Dec 2026	RETURN	Full return — Order #cmxb9zwuh0002o0fk3g2yhf4c	৳ 1,155.00	Posted	
+
+SAL26120011	06 Dec 2026	SALES	Delivery recognized — Order #cmxb9zwuh0002o0fk3g2yhf4c (COD)	৳ 1,290.00	Posted	
+
+SAL26120009	06 Dec 2026	SALES	Delivery recognized — Order #cmxav0cac008ho0b0oa6fd7g1 (COD)	৳ 1,290.00	Posted	
+
+SAL26120007	06 Dec 2026	SALES	Delivery recognized — Order #cmxaut9ex005go0b0002ikn4s (COD)	৳ 109,064.10	Posted	
+
+RET26120004	06 Dec 2026	RETURN	Full return — Order #cmxau46ie0019o0b0d5golulq	৳ 1,155.00	Posted	
+
+SAL26120005	06 Dec 2026	SALES	Delivery recognized — Order #cmxau46ie0019o0b0d5golulq (COD)	৳ 1,290.00	Posted	
+
+PAY26120001	06 Dec 2026	PAYOUT	Scheduled vendor payout — cmxacd4th000zo0p09u27e45k	৳ 1,890.00	Posted	
+
+RET26120003	05 Dec 2026	RETURN	Partial return — Order #cmxap6rgu009bo0p0dxgfk1gy	৳ 2,310.00	Posted	
+
+SAL26120003	05 Dec 2026	SALES	Delivery recognized — Order #cmxap6rgu009bo0p0dxgfk1gy (COD)	৳ 2,340.00	Posted	
+Rows
+10
+20
+50
+100
+1–10 of 48
+Page 1 of 5
+Previous
+Next

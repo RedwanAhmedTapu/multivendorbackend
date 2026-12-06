@@ -28,6 +28,37 @@ export async function requirePosEntitlement(req: PosRequest, res: Response, next
       return;
     }
     const entitlement = await posSubscriptionService.entitlementFor(vendorId);
+
+    // Unified plan first when this vendor has one: a leftover legacy POS row
+    // (or legacy trial) must never outlive the plan's expiry.
+    const plan = await unifiedPos(vendorId);
+    if (plan?.monitor) {
+      res.setHeader?.("X-POS-Entitlement", "monitor");
+      return next();
+    }
+    if (plan?.unified) {
+      if (plan.granted) {
+        res.setHeader?.("X-POS-Entitlement", "plan");
+        return next();
+      }
+      if (enforcementMode() === "monitor") {
+        res.setHeader?.("X-POS-Entitlement", `would-deny:${plan.state}`);
+        console.warn(`[pos-entitlement] monitor: would deny vendor=${vendorId} plan=${plan.state} ${req.method} ${req.originalUrl ?? req.url ?? ""}`);
+        return next();
+      }
+      res.status(402).json({
+        success: false,
+        code: POS_ENTITLEMENT_CODE,
+        message:
+          plan.state === "SUSPENDED"
+            ? "Your FinixMart plan is suspended. Contact FinixMart support."
+            : "Your FinixMart plan doesn't include the POS or has ended. Upgrade under Subscription to continue.",
+        entitlement,
+        plan: { state: plan.state },
+      });
+      return;
+    }
+
     if (entitlement.canOperate) {
       if (entitlement.state === "GRACE") res.setHeader?.("X-POS-Entitlement", "grace");
       return next();
@@ -58,6 +89,23 @@ export async function requirePosEntitlement(req: PosRequest, res: Response, next
     });
   } catch (err) {
     next(err);
+  }
+}
+
+/**
+ * The vendor's unified "pos" decision plus whether a unified plan exists at
+ * all (a legacy-only vendor has none, so the legacy POS flow still applies).
+ * Never throws: any failure leaves the legacy decision in charge.
+ */
+export async function unifiedPos(vendorId: string, svc = subscriptionService) {
+  try {
+    const ent = await svc().entitlementFor(vendorId, "pos");
+    const sub = (ent as { subscription?: { state?: string; packageId?: string | null } }).subscription;
+    const unified = !!sub && !!sub.packageId && !!sub.state && sub.state !== "NONE";
+    return { unified, granted: ent.granted === true, state: sub?.state ?? "NONE", monitor: (ent as { monitor?: boolean }).monitor === true };
+  } catch (err) {
+    console.warn(`[pos-entitlement] unified plan check skipped: ${(err as Error)?.message ?? err}`);
+    return null;
   }
 }
 

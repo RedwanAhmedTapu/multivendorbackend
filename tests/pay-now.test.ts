@@ -46,25 +46,40 @@ function fakeRes() {
 const NOW = Date.parse("2026-10-18T10:00:00Z");
 const allocated = () => [{ status: "PENDING", items: [{ allocations: [{ id: "A1" }] }] }];
 
-/** A fake DB for the lock transaction: one order, a mutex standing in for the row lock. */
+/** A fake DB for the lock transactions: one order, a mutex standing in for the row lock. */
 function lockDb(order: Row) {
   const sql: string[] = [];
+  const events: string[] = [];
   let chain = Promise.resolve();
+  const inWindow = (a: Row) => {
+    const since: Date = a.where?.createdAt?.gte ?? a.select?.payments?.where?.createdAt?.gte;
+    return order.payments.filter((p: Row) => p.status === "PENDING" && (!since || p.createdAt >= since));
+  };
+  const tx = () => ({
+    $executeRaw: async (strings: TemplateStringsArray) => (sql.push(strings.join("?")), 1),
+    order: {
+      findUnique: async (a: Row) => ({ ...order, payments: inWindow(a) }),
+    },
+    payment: {
+      findMany: async (a: Row) => inWindow(a),
+      update: async (a: Row) => {
+        const p = order.payments.find((x: Row) => x.id === a.where.id);
+        if (p) Object.assign(p, a.data);
+        return p;
+      },
+    },
+  });
   const db = {
     sql,
+    events,
+    txTimeouts: [] as number[],
     order,
     $transaction: (fn: any, opts: Row) => {
-      const run = chain.then(() =>
-        fn({
-          $executeRaw: async (strings: TemplateStringsArray) => (sql.push(strings.join("?")), 1),
-          order: {
-            findUnique: async (a: Row) => {
-              const since: Date = a.select.payments.where.createdAt.gte;
-              return { ...order, payments: order.payments.filter((p: Row) => p.status === "PENDING" && p.createdAt >= since) };
-            },
-          },
-        }),
-      );
+      if (opts?.timeout) db.txTimeouts.push(opts.timeout);
+      const run = chain.then(() => {
+        events.push("tx");
+        return fn(tx());
+      });
       chain = run.then(() => undefined, () => undefined);
       (db as any).lastOpts = opts;
       return run;
@@ -74,7 +89,9 @@ function lockDb(order: Row) {
 }
 const ORDER = (over: Row = {}) => ({
   userId: "U1", status: "PENDING", paymentStatus: "PENDING", paymentmethod: "SSLCOMMERZ", reservationReleasedAt: null,
-  vendorOrders: allocated(), payments: [{ status: "PENDING", meta: null, createdAt: new Date(NOW - 60_000) }], ...over,
+  vendorOrders: allocated(),
+  payments: [{ id: "PAY-0", status: "PENDING", meta: null, createdAt: new Date(NOW - 60_000) }],
+  ...over,
 });
 
 function withDeps(order: Row, initiate?: (p: Row) => Promise<any>, reserve?: () => Promise<any>) {
@@ -86,9 +103,10 @@ function withDeps(order: Row, initiate?: (p: Row) => Promise<any>, reserve?: () 
   s.set(payNowDeps, "reserve", reserve ?? (async () => ({ reReserved: false })));
   s.set(payNowDeps, "initiate", async (p: Row) => {
     calls.push(p);
+    db.events.push("initiate");
     if (initiate) return initiate(p);
-    order.payments.push({ status: "PENDING", meta: { type: "order_payment" }, createdAt: new Date(NOW) });
-    return { gatewayPageURL: "https://sandbox.sslcommerz.com/EasyCheckOut/abc", transactionId: "TXN_1_O1", sessionKey: "k" };
+    order.payments.push({ id: "PAY-NEW", status: "PENDING", meta: { type: "order_payment" }, createdAt: new Date(NOW) });
+    return { payment: { id: "PAY-NEW" }, gatewayPageURL: "https://sandbox.sslcommerz.com/EasyCheckOut/abc", transactionId: "TXN_1_O1", sessionKey: "k" };
   });
   return { db, calls, restore: s.restore };
 }
@@ -101,7 +119,7 @@ test("happy path: re-reserve, lock the order (FOR NO KEY UPDATE), open ONE sessi
     assert.deepEqual(r, { gatewayPageURL: "https://sandbox.sslcommerz.com/EasyCheckOut/abc", transactionId: "TXN_1_O1" });
     assert.deepEqual(calls, [{ orderId: "O1", userId: "U1", gatewayCode: "bkash" }]);
     assert.match(db.sql[0], /FOR NO KEY UPDATE/);
-    assert.ok((db as any).lastOpts.timeout >= 30_000, "the lock transaction outlives a gateway call");
+    assert.ok(db.txTimeouts.some((t) => t >= 30_000), "the validation transaction outlives slow checks; the gateway call itself runs outside any tx");
   } finally {
     restore();
   }
@@ -135,8 +153,8 @@ test("concurrent Pay Now for one order: the second waits for the lock, sees the 
   const order = ORDER();
   const { calls, restore } = withDeps(order, async () => {
     await new Promise((r) => setTimeout(r, 30));
-    order.payments.push({ status: "PENDING", meta: { type: "order_payment" }, createdAt: new Date(NOW) });
-    return { gatewayPageURL: "https://gw.example/pay", transactionId: "T1" };
+    order.payments.push({ id: "PAY-NEW", status: "PENDING", meta: { type: "order_payment" }, createdAt: new Date(NOW) });
+    return { payment: { id: "PAY-NEW" }, gatewayPageURL: "https://gw.example/pay", transactionId: "T1" };
   });
   try {
     const results = await Promise.allSettled([startPayNow("U1", "O1"), startPayNow("U1", "O1")]);
@@ -232,8 +250,8 @@ test("controller: rawId owner, gateway code validated (never COD), stable error 
   s.set(payNowDeps, "now", () => NOW);
   s.set(payNowDeps, "initiate", async (p: Row) => {
     seen.push(p);
-    db.order.payments.push({ status: "PENDING", meta: { type: "order_payment" }, createdAt: new Date(NOW) });
-    return { gatewayPageURL: "https://gw.example/pay", transactionId: "T1" };
+    db.order.payments.push({ id: "PAY-NEW", status: "PENDING", meta: { type: "order_payment" }, createdAt: new Date(NOW) });
+    return { payment: { id: "PAY-NEW" }, gatewayPageURL: "https://gw.example/pay", transactionId: "T1" };
   });
   const c = new OrderController();
   try {
@@ -317,5 +335,133 @@ test("/payment/init: online initialisation refused for a non-payable order; COD 
     assert.deepEqual([ok.statusCode, ok.body.data.gatewayPageURL, initiated], [200, "https://gw.example/pay", 1]);
   } finally {
     s.restore();
+  }
+});
+
+// ── 30-minute payment window ────────────────────────────────────────────────
+
+test("payment window: session opens before the deadline, PAYMENT_EXPIRED after; NULL deadline (legacy/COD-excluded) unaffected", async () => {
+  const future = new Date(NOW + 10 * 60 * 1000);
+  const past = new Date(NOW - 1000);
+  const a = withDeps(ORDER({ paymentDeadlineAt: future }));
+  try {
+    await startPayNow("U1", "O1");
+    assert.equal(a.calls.length, 1, "inside the window a session opens");
+  } finally {
+    a.restore();
+  }
+  const b = withDeps(ORDER({ paymentDeadlineAt: past }));
+  try {
+    await assert.rejects(
+      startPayNow("U1", "O1"),
+      (e: any) => e instanceof PayNowError && e.statusCode === 409 && e.code === "PAYMENT_EXPIRED",
+    );
+    assert.equal(b.calls.length, 0, "expired → no gateway session");
+  } finally {
+    b.restore();
+  }
+  const c = withDeps(ORDER({ paymentDeadlineAt: null }));
+  try {
+    await startPayNow("U1", "O1");
+    assert.equal(c.calls.length, 1, "no deadline → existing rules apply");
+  } finally {
+    c.restore();
+  }
+});
+
+test("payNowOrder refuses an expired window BEFORE re-reserving stock", async () => {
+  const s = stubber();
+  // order.service.ts owns its PrismaClient (orderServiceDb) — stub that one.
+  s.set(orderServiceDb.order, "findUnique", async () => ({
+    id: "O1", userId: "U1", status: "PENDING", paymentStatus: "PENDING",
+    paymentmethod: "SSLCOMMERZ", paymentDeadlineAt: new Date(Date.now() - 1000),
+    vendorOrders: [{ vendorId: "V1", items: [{ id: "I1", allocations: [{ id: "A1" }] }] }], payments: [],
+  }));
+  s.set(orderServiceDb, "$transaction", async () => assert.fail("must not reach the reservation transaction"));
+  try {
+    await assert.rejects(new OrderService().payNowOrder("U1", "O1"), /PAYMENT_EXPIRED/);
+  } finally {
+    s.restore();
+  }
+});
+
+test("customerOrderActions: an expired payment window hides Pay Now; open window and no deadline still offer it", () => {
+  const base = { status: "PENDING", paymentStatus: "PENDING", paymentmethod: "SSLCOMMERZ", vendorOrders: [{ status: "PENDING", courierOrders: [] }] };
+  assert.equal(customerOrderActions({ ...base, paymentDeadlineAt: new Date(Date.now() + 60_000) } as any).canPayNow, true);
+  assert.equal(customerOrderActions({ ...base, paymentDeadlineAt: new Date(Date.now() - 1_000) } as any).canPayNow, false);
+  assert.equal(customerOrderActions({ ...base, paymentDeadlineAt: null } as any).canPayNow, true);
+  assert.equal(customerOrderActions({ ...base, paymentmethod: "COD", paymentDeadlineAt: null } as any).canPayNow, false);
+});
+
+// ── gateway session: HTTP outside the DB lock ────────────────────────────────
+
+test("the gateway call runs OUTSIDE the lock transactions: tx → initiate → tx", async () => {
+  const order = ORDER();
+  const { db, restore } = withDeps(order);
+  try {
+    await startPayNow("U1", "O1");
+    assert.deepEqual(db.events, ["tx", "initiate", "tx"], "validate → gateway HTTP (no tx) → recheck");
+    assert.equal(db.sql.filter((q) => /FOR NO KEY UPDATE/.test(q)).length, 2, "both short phases take the row lock");
+  } finally {
+    restore();
+  }
+});
+
+test("phase-(c) conflict: a session opened mid-flight wins — ours is abandoned FAILED, customer gets 409", async () => {
+  const order = ORDER();
+  const { restore } = withDeps(order, async () => {
+    // Another instance commits its session while our gateway call is in flight.
+    order.payments.push({ id: "PAY-OTHER", status: "PENDING", meta: { type: "order_payment" }, createdAt: new Date(NOW) });
+    order.payments.push({ id: "PAY-OWN", status: "PENDING", meta: { type: "order_payment", merchantTransactionId: "M1" }, createdAt: new Date(NOW) });
+    return { payment: { id: "PAY-OWN" }, gatewayPageURL: "https://gw.example/pay", transactionId: "M1" };
+  });
+  try {
+    await assert.rejects(startPayNow("U1", "O1"), (e: any) => e.statusCode === 409 && e.code === "PAYMENT_IN_PROGRESS");
+    const own = order.payments.find((p: Row) => p.id === "PAY-OWN");
+    assert.equal(own.status, "FAILED", "our orphaned session is marked failed");
+    assert.equal(own.meta.sessionSuperseded, true);
+    assert.equal(order.payments.find((p: Row) => p.id === "PAY-OTHER").status, "PENDING", "the winner's session is untouched");
+  } finally {
+    restore();
+  }
+});
+
+test("a failed initiation never becomes an open session: gateway error → payment stays non-blocking, retry allowed", async () => {
+  const order = ORDER();
+  let attempt = 0;
+  const { calls, restore } = withDeps(order, async () => {
+    attempt += 1;
+    if (attempt === 1) throw new Error("EPS InitializeEPS failed: timeout of 20000ms exceeded");
+    order.payments.push({ id: "PAY-RETRY", status: "PENDING", meta: { type: "order_payment" }, createdAt: new Date(NOW) });
+    return { payment: { id: "PAY-RETRY" }, gatewayPageURL: "https://gw.example/pay", transactionId: "M2" };
+  });
+  try {
+    await assert.rejects(startPayNow("U1", "O1"), (e: any) => e.statusCode === 502 && e.code === "GATEWAY_ERROR");
+    // The provider marks its payment FAILED on initiate errors — nothing PENDING
+    // with type=order_payment was added, so the next attempt is not blocked.
+    assert.equal(order.payments.filter((p: Row) => p.status === "PENDING" && p.meta?.type === "order_payment").length, 0);
+    const r = await startPayNow("U1", "O1");
+    assert.equal(r.gatewayPageURL, "https://gw.example/pay");
+    assert.equal(calls.length, 2, "retry reached the gateway again — the window was not consumed");
+  } finally {
+    restore();
+  }
+});
+
+test("gateway CONFIG errors are not reported as connectivity failures", async () => {
+  for (const [msg, status, code] of [
+    ["No active payment gateway is configured. Ask an admin to activate one.", 503, "GATEWAY_NOT_CONFIGURED"],
+    ["Active payment gateway \"EPS\" has no SANDBOX credentials configured.", 503, "GATEWAY_NOT_CONFIGURED"],
+    ["EPS credential is missing merchantId/storeId", 503, "GATEWAY_NOT_CONFIGURED"],
+    ["EPS InitializeEPS failed: socket hang up", 502, "GATEWAY_ERROR"],
+  ] as const) {
+    const { restore } = withDeps(ORDER(), async () => {
+      throw new Error(msg);
+    });
+    try {
+      await assert.rejects(startPayNow("U1", "O1"), (e: any) => e.statusCode === status && e.code === code, msg);
+    } finally {
+      restore();
+    }
   }
 });

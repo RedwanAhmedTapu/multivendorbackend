@@ -1,0 +1,199 @@
+URL: http://localhost:3000/admin-dashboard/payouts
+
+FinixMart
+ADMIN DASHBOARD
+Dashboard
+Account Security
+Vendors
+All Vendors
+Vendor Payouts
+Commission
+Performance
+Customers
+All Customers
+Customer Reviews
+Live Chat
+Employees
+My HR
+Orders
+All Orders
+Review Queue
+Payment Reconciliation
+Refunds
+Accounting
+Categories
+Categories
+Bulk Categories
+Add Brand
+Brand Management
+Products
+All Products
+Product Recommendations
+Locations
+Courier & Shipping
+Providers
+Credentials
+Location Sync
+Mapping
+Pickup Stores
+Offers & Coupons
+All Offers
+Add Offer
+Promotions & Programmes
+Email & SMS Campaigns
+Advertisements
+Subscriptions & Memberships
+Plans & Subscriptions
+Agents
+Settings
+Themes & Layouts
+Product Card Design
+Global Color Palette
+Content
+Banners
+Campaign
+Blogs
+FAQ
+RA
+Redwan Ahmed
+01951959919
+ADMIN
+Session Active
+Logout
+Vendor Payouts
+LEDGER V1
+
+Marketplace settlement ledger, payout batches and vendor payable balances. POS in-store sales are self-collected by vendors and excluded from platform clearing.
+
+Admin only · manual settlement rail
+Overview
+Pending Payouts
+Batches
+Transactions
+Vendor Earnings
+Vendor Rules
+Cycle Settings
+Reports
+Audit Log
+Payout overview
+WEEKLY cycle
+
+What FinixMart owes vendors for marketplace orders, the refund-window hold, and the next scheduled disbursement. Currency is BDT; POS sales are outside the ledger.
+
+Reports
+Review pending
+
+PAYABLE NOW
+
+—
+
+0 vendors eligible for transfer
+
+Open pending payouts →
+
+IN SETTLEMENT WINDOW
+
+—
+
+Within the 0-day refund hold
+
+0 items held
+
+IN OPEN BATCHES
+
+—
+
+0 batches active
+
+No open batch
+
+NEXT DISBURSEMENT
+
+—
+
+Weekly · Monday
+
+Date unavailable
+AWAITING APPROVAL
+0 batches
+Maker-checker queue
+FAILED / REVERSED ITEMS
+0 items
+Reversed back to payable
+UNVERIFIED ACCOUNTS
+0 vendors
+Cannot be paid until verified
+PAID · LAST 12 MONTHS
+—
+Items marked paid
+Paid to vendors · last 12 months
+
+Payout items marked paid, grouped by payment month (Asia/Dhaka)
+
+No disbursements recorded yet
+
+Monthly totals appear once a payout item is marked paid.
+
+Owed to vendors
+
+Ledger balance split by where each taka sits
+
+TOTAL BALANCE
+—
+Available
+৳0.00
+Settlement window
+৳0.00
+In open batches
+৳0.00
+Available share
+0%
+Vendors in cycle
+0
+Minimum threshold
+—
+Batch value by status
+
+Sum of batch totals, current ledger
+
+No batches yet
+
+Batches appear here once a payout run is prepared.
+
+Item value by status
+
+Sum of payout items, current ledger
+
+No payout items yet
+
+Item states appear when a batch has line items.
+
+Cycle pipeline
+
+Derived from the live payout policy
+
+1
+Cycle cutoff
+Weekly · Monday · min —
+2
+Batch auto-approved
+Settlement delay 0d · refund window 0d
+3
+Disbursement
+— · manual run · transfers recorded manually
+Bank / MFS rails are not connected — export and manual marking only.
+Vendors in the current cycle
+
+Highest available balance first. Selection and disbursement happen on the Pending tab.
+
+View all →
+
+Nothing awaiting payout
+
+No vendor has a payable balance in this cycle.
+
+0 vendors payable now
+0 unverified accounts
+Reserved amount
+—
+Not tracked

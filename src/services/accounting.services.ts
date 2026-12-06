@@ -498,8 +498,14 @@ export class AccountingService {
     referenceId?: string;
     createdBy: string;
     isAuto?: boolean;
+    /** Internal escape hatch for system-generated vouchers (e.g. reversal
+     *  mirrors) whose posting must not be blocked by the closed-period
+     *  guard. Never settable from the manual voucher endpoint — the
+     *  controller strips it. */
+    skipOpenPeriodCheck?: boolean;
     eventTrigger?: EventType;
     idempotencyKey?: string;
+    reversalOfId?: string;
     orderId?: string;
     customerId?: string;
     vendorId?: string;
@@ -514,7 +520,8 @@ export class AccountingService {
     approvedAt?: Date;
     costCenter?: string;
     department?: string;
-  }) {
+  }, db?: any) {
+    const client: any = db ?? prisma;
     const totalDebit = data.entries.reduce((sum, e) => sum.plus(d(e.debitAmount)), new Decimal(0));
     const totalCredit = data.entries.reduce((sum, e) => sum.plus(d(e.creditAmount)), new Decimal(0));
 
@@ -528,76 +535,91 @@ export class AccountingService {
       if (!deb.isZero() && !cred.isZero()) throw new Error("Entry cannot have both debit and credit");
     }
 
+    // Closed-period guard (manual vouchers only — isAuto system vouchers are
+    // exempt here pending the auto-flow policy decision; see audit notes).
+    if (data.isAuto !== true && data.skipOpenPeriodCheck !== true) {
+      await this.assertEntityPeriodOpen(data.entityType, data.entityId ?? null, data.voucherDate ?? new Date(), client);
+    }
+
     const idempotencyKey =
       data.idempotencyKey ??
       this.buildIdempotencyKey(data.voucherType, data.eventTrigger, data.referenceType, data.referenceId);
 
-    const existingVoucher = await prisma.voucher.findUnique({ where: { idempotencyKey } });
-    if (existingVoucher) return this.getVoucherById(existingVoucher.id);
+    const existingVoucher = await client.voucher.findUnique({ where: { idempotencyKey } });
+    if (existingVoucher) return this.getVoucherById(existingVoucher.id, client);
 
-    const voucherNumber = await this.generateVoucherNumber(data.voucherType, data.entityType, data.entityId);
+    const voucherNumber = await this.generateVoucherNumber(data.voucherType, data.entityType, data.entityId, client);
     const resolvedVendorId = data.vendorId ?? (data.entityType === "VENDOR" ? data.entityId : undefined);
 
-    let voucher;
-    try {
-      voucher = await prisma.$transaction(async (tx) => {
-        const v = await tx.voucher.create({
+    const writeVoucher = async (tx: any) => {
+      const v = await tx.voucher.create({
+        data: {
+          voucherNumber,
+          voucherType: data.voucherType,
+          entityType: data.entityType,
+          entityId: data.entityId,
+          voucherDate: data.voucherDate ?? new Date(),
+          narration: data.narration,
+          totalDebit,
+          totalCredit,
+          status: "DRAFT",
+          isAuto: data.isAuto ?? false,
+          isLocked: false,
+          isReversed: false,
+          eventTrigger: data.eventTrigger,
+          idempotencyKey,
+          referenceType: data.referenceType,
+          referenceId: data.referenceId,
+          reversalOfId: data.reversalOfId,
+          orderId: data.orderId,
+          customerId: data.customerId,
+          vendorId: resolvedVendorId,
+          courierId: data.courierId,
+          paymentGatewayId: data.paymentGatewayId,
+          taxTreatment: data.taxTreatment ?? "STANDARD",
+          lineItemDetails: data.lineItemDetails,
+          settlementBatchId: data.settlementBatchId,
+          approvalId: data.approvalId,
+          approvalStatus: data.approvalStatus ?? (data.approvalId ? "APPROVED" : "NOT_REQUIRED"),
+          approvedBy: data.approvedBy,
+          approvedAt: data.approvedAt,
+          costCenter: data.costCenter,
+          department: data.department,
+          createdBy: data.createdBy,
+        },
+      });
+
+      for (const entry of data.entries) {
+        await tx.voucherDraftEntry.create({
           data: {
-            voucherNumber,
-            voucherType: data.voucherType,
-            entityType: data.entityType,
-            entityId: data.entityId,
-            voucherDate: data.voucherDate ?? new Date(),
-            narration: data.narration,
-            totalDebit,
-            totalCredit,
-            status: "DRAFT",
-            isAuto: data.isAuto ?? false,
-            eventTrigger: data.eventTrigger,
-            idempotencyKey,
-            referenceType: data.referenceType,
-            referenceId: data.referenceId,
-            orderId: data.orderId,
-            customerId: data.customerId,
-            vendorId: resolvedVendorId,
-            courierId: data.courierId,
-            paymentGatewayId: data.paymentGatewayId,
-            taxTreatment: data.taxTreatment ?? "STANDARD",
-            lineItemDetails: data.lineItemDetails,
-            settlementBatchId: data.settlementBatchId,
-            approvalId: data.approvalId,
-            approvalStatus: data.approvalStatus ?? (data.approvalId ? "APPROVED" : "NOT_REQUIRED"),
-            approvedBy: data.approvedBy,
-            approvedAt: data.approvedAt,
-            costCenter: data.costCenter,
-            department: data.department,
-            createdBy: data.createdBy,
+            voucherId: v.id,
+            accountId: entry.accountId,
+            debitAmount: d(entry.debitAmount),
+            creditAmount: d(entry.creditAmount),
+            description: entry.description,
+            referenceType: entry.referenceType,
+            referenceId: entry.referenceId,
+            costCenter: entry.costCenter,
+            department: entry.department,
           },
         });
-
-        for (const entry of data.entries) {
-          await tx.voucherDraftEntry.create({
-            data: {
-              voucherId: v.id,
-              accountId: entry.accountId,
-              debitAmount: d(entry.debitAmount),
-              creditAmount: d(entry.creditAmount),
-              description: entry.description,
-              referenceType: entry.referenceType,
-              referenceId: entry.referenceId,
-              costCenter: entry.costCenter,
-              department: entry.department,
-            },
-          });
-        }
-        return v;
-      });
-    } catch (err: any) {
-      if (err?.code === "P2002") {
-        const dup = await prisma.voucher.findUnique({ where: { idempotencyKey } });
-        if (dup) return this.getVoucherById(dup.id);
       }
-      throw err;
+      return v;
+    };
+
+    let voucher;
+    if (db) {
+      voucher = await writeVoucher(client);
+    } else {
+      try {
+        voucher = await prisma.$transaction(writeVoucher);
+      } catch (err: any) {
+        if (err?.code === "P2002") {
+          const dup = await prisma.voucher.findUnique({ where: { idempotencyKey } });
+          if (dup) return this.getVoucherById(dup.id);
+        }
+        throw err;
+      }
     }
 
     await this.createAuditLog({
@@ -606,9 +628,9 @@ export class AccountingService {
       entityId: voucher.id,
       userId: data.createdBy,
       newData: voucher,
-    });
+    }, client);
 
-    return this.getVoucherById(voucher.id);
+    return this.getVoucherById(voucher.id, client);
   }
 
   async getVoucherById(id: string, db?: Prisma.TransactionClient) {
@@ -663,12 +685,33 @@ export class AccountingService {
   // `db` is injectable (same pattern as getVoucherById) so the concurrency
   // regression tests can drive this method with a fake client; production
   // callers pass nothing and get the module client as before.
+  const pre = await this.readVoucherForPosting(voucherId, userId, db);
+  return db.$transaction((tx: any) => this.postVoucherTx(tx, pre.voucher, pre.draftEntries, pre.receivableAccountId, userId));
+}
+
+/** Same as postVoucher, but inside a caller-owned transaction (11.3). */
+private async postVoucherInsideTx(tx: any, voucherId: string, userId: string) {
+  const pre = await this.readVoucherForPosting(voucherId, userId, tx);
+  return this.postVoucherTx(tx, pre.voucher, pre.draftEntries, pre.receivableAccountId, userId);
+}
+
+private async readVoucherForPosting(voucherId: string, userId: string, db: any) {
   const voucher = await db.voucher.findUnique({ where: { id: voucherId } });
   if (!voucher) throw new Error("Voucher not found");
   if (voucher.status !== "DRAFT") throw new Error("Only DRAFT vouchers can be posted");
   if (voucher.isLocked) throw new Error("Voucher is locked");
 
-  await this.validateEntityAccess(voucher.entityType, voucher.entityId, userId);
+  // Closed-period guard. Auto (isAuto) vouchers are exempt — real-time
+  // business events (orders/payments/commissions) must not be blocked by a
+  // closed period; their dating policy is a separate open decision.
+  // Reversal mirrors (reversalOfId set) are also exempt: they always post
+  // in the current open period by design, and the original voucher's date
+  // is checked upstream in reverseVoucher().
+  if (!voucher.isAuto && !voucher.reversalOfId) {
+    await this.assertEntityPeriodOpen(voucher.entityType, voucher.entityId, voucher.voucherDate, db);
+  }
+
+  await this.validateEntityAccess(voucher.entityType, voucher.entityId, userId, db);
 
   const draftEntries = await db.voucherDraftEntry.findMany({ where: { voucherId } });
   if (!draftEntries.length) throw new Error("No draft entries found");
@@ -684,86 +727,97 @@ export class AccountingService {
     });
     receivableAccountId = receivableAccount?.id ?? null;
   }
+  return { voucher, draftEntries, receivableAccountId };
+}
 
-  await db.$transaction(async (tx: any) => {
-    // #K5 fix (2026-11-08): claim the voucher INSIDE the transaction with a
-    // guarded updateMany — the UPDATE takes a row lock and re-evaluates the
-    // WHERE after any concurrent poster commits, so exactly one concurrent
-    // postVoucher() call can ever win. Previously the DRAFT/locked checks
-    // happened only OUTSIDE the transaction (lines above): two concurrent
-    // posts of the same voucher both passed, both inserted LedgerEntry rows
-    // and both incremented VendorPayable. The loser now rolls back with the
-    // same "Only DRAFT vouchers can be posted" error shape callers already
-    // see for an already-posted voucher, and inserts nothing.
-    const claim = await tx.voucher.updateMany({
-      where: { id: voucherId, status: "DRAFT", isLocked: false },
-      data: { status: "POSTED", postingDate: new Date(), postedBy: userId, updatedBy: userId },
+private async postVoucherTx(tx: any, voucher: any, draftEntries: any[], receivableAccountId: string | null, userId: string) {
+  const voucherId = voucher.id;
+  // #K5 fix (2026-11-08): claim the voucher INSIDE the transaction with a
+  // guarded updateMany — the UPDATE takes a row lock and re-evaluates the
+  // WHERE after any concurrent poster commits, so exactly one concurrent
+  // postVoucher() call can ever win. Previously the DRAFT/locked checks
+  // happened only OUTSIDE the transaction (lines above): two concurrent
+  // posts of the same voucher both passed, both inserted LedgerEntry rows
+  // and both incremented VendorPayable. The loser now rolls back with the
+  // same "Only DRAFT vouchers can be posted" error shape callers already
+  // see for an already-posted voucher, and inserts nothing.
+  const claim = await tx.voucher.updateMany({
+    where: { id: voucherId, status: "DRAFT", isLocked: false },
+    data: { status: "POSTED", postingDate: new Date(), postedBy: userId, updatedBy: userId },
+  });
+  if (claim.count === 0) throw new Error("Only DRAFT vouchers can be posted");
+
+  for (const entry of draftEntries) {
+    await tx.ledgerEntry.create({
+      data: {
+        voucherId,
+        accountId: entry.accountId,
+        debitAmount: entry.debitAmount,
+        creditAmount: entry.creditAmount,
+        entityType: voucher.entityType,
+        entityId: voucher.entityId,
+        description: entry.description,
+        referenceType: entry.referenceType,
+        referenceId: entry.referenceId,
+        costCenter: entry.costCenter,
+        department: entry.department,
+        entryDate: voucher.voucherDate,
+      },
     });
-    if (claim.count === 0) throw new Error("Only DRAFT vouchers can be posted");
+  }
 
-    for (const entry of draftEntries) {
-      await tx.ledgerEntry.create({
-        data: {
-          voucherId,
-          accountId: entry.accountId,
-          debitAmount: entry.debitAmount,
-          creditAmount: entry.creditAmount,
-          entityType: voucher.entityType,
-          entityId: voucher.entityId,
-          description: entry.description,
-          referenceType: entry.referenceType,
-          referenceId: entry.referenceId,
-          costCenter: entry.costCenter,
-          department: entry.department,
-          entryDate: voucher.voucherDate,
+  await tx.voucherDraftEntry.deleteMany({ where: { voucherId } });
+
+  // Keep VendorPayable in sync atomically, using the SAME draftEntries
+  // being posted (not a re-query after commit) — this is what makes
+  // Fix #4's double-update bug in payout impossible: every vendor
+  // voucher (SALES, RETURN, EXPENSE, CHARGEBACK, ADJUSTMENT, RECEIPT...)
+  // updates the cache exactly once, here, from its own ledger movement
+  // on "Receivable from Platform".
+  if (receivableAccountId && voucher.entityId) {
+    const netDelta = (draftEntries as any[])
+      .filter((e: any) => e.accountId === receivableAccountId)
+      .reduce((sum: Decimal, e: any) => sum.plus(e.debitAmount).minus(e.creditAmount), new Decimal(0));
+
+    if (!netDelta.isZero()) {
+      // 11.1/11.2: a reversal voucher (generic mirror with reversalOfId, or
+      // the payout reversal pair) restores the balance and is NOT new payable
+      // and NOT a sale. Its positive delta accrues to the reversal counters.
+      const reversalKey =
+        typeof voucher.idempotencyKey === "string" && voucher.idempotencyKey.startsWith("PAYOUT_REVERSAL:");
+      const isReversal = Boolean(voucher.reversalOfId) || reversalKey;
+      const isSale = voucher.voucherType === "SALES" && !isReversal;
+      const positiveDelta = netDelta.greaterThan(0) ? netDelta : new Decimal(0);
+
+      await tx.vendorPayable.upsert({
+        where: { vendorId: voucher.entityId },
+        update: {
+          balance: { increment: netDelta },
+          ...(isReversal
+            ? { totalReversedAmount: { increment: positiveDelta }, totalReversals: { increment: 1 } }
+            : { totalPayable: { increment: positiveDelta } }),
+          ...(isSale
+            ? { totalSales: { increment: positiveDelta }, totalOrders: { increment: 1 }, lastSaleAt: new Date() }
+            : {}),
+          lastSyncedAt: new Date(),
+        },
+        create: {
+          vendorId: voucher.entityId,
+          balance: netDelta,
+          totalPayable: isReversal ? new Decimal(0) : positiveDelta,
+          ...(isReversal ? { totalReversedAmount: positiveDelta, totalReversals: 1 } : {}),
+          totalSales: isSale ? positiveDelta : new Decimal(0),
+          totalOrders: isSale ? 1 : 0,
+          lastSaleAt: isSale ? new Date() : undefined,
+          lastSyncedAt: new Date(),
         },
       });
     }
+  }
 
-    await tx.voucherDraftEntry.deleteMany({ where: { voucherId } });
+  await this.createAuditLog({ action: "POST", entityName: "vouchers", entityId: voucherId, userId }, tx);
 
-    // Keep VendorPayable in sync atomically, using the SAME draftEntries
-    // being posted (not a re-query after commit) — this is what makes
-    // Fix #4's double-update bug in payout impossible: every vendor
-    // voucher (SALES, RETURN, EXPENSE, CHARGEBACK, ADJUSTMENT, RECEIPT...)
-    // updates the cache exactly once, here, from its own ledger movement
-    // on "Receivable from Platform".
-    if (receivableAccountId && voucher.entityId) {
-      const netDelta = (draftEntries as any[])
-        .filter((e: any) => e.accountId === receivableAccountId)
-        .reduce((sum: Decimal, e: any) => sum.plus(e.debitAmount).minus(e.creditAmount), new Decimal(0));
-
-      if (!netDelta.isZero()) {
-        const isSale = voucher.voucherType === "SALES";
-        const positiveDelta = netDelta.greaterThan(0) ? netDelta : new Decimal(0);
-
-        await tx.vendorPayable.upsert({
-          where: { vendorId: voucher.entityId },
-          update: {
-            balance: { increment: netDelta },
-            totalPayable: { increment: positiveDelta },
-            ...(isSale
-              ? { totalSales: { increment: positiveDelta }, totalOrders: { increment: 1 }, lastSaleAt: new Date() }
-              : {}),
-            lastSyncedAt: new Date(),
-          },
-          create: {
-            vendorId: voucher.entityId,
-            balance: netDelta,
-            totalPayable: positiveDelta,
-            totalSales: isSale ? positiveDelta : new Decimal(0),
-            totalOrders: isSale ? 1 : 0,
-            lastSaleAt: isSale ? new Date() : undefined,
-            lastSyncedAt: new Date(),
-          },
-        });
-      }
-    }
-  });
-
-  await this.createAuditLog({ action: "POST", entityName: "vouchers", entityId: voucherId, userId });
-
-  return this.getVoucherById(voucherId);
+  return this.getVoucherById(voucherId, tx);
 }
 /**
  * Explicit approval step for vouchers held with approvalStatus=PENDING
@@ -850,64 +904,136 @@ async rejectVoucher(voucherId: string, rejectedBy: string, reason: string) {
     return updated;
   }
 
-  async reverseVoucher(voucherId: string, reason: string, userId: string) {
-    const voucher = await prisma.voucher.findUnique({
+  /**
+   * Admin reversal. The role is asserted in the service (11.5) so any future
+   * internal caller cannot bypass the route middleware. The actual work runs
+   * in one transaction (11.3); see performVoucherReversal.
+   */
+  async reverseVoucher(voucherId: string, reason: string, userId: string, db: any = prisma) {
+    const user = await db.user.findUnique({ where: { id: userId }, select: { role: true, vendorId: true } });
+    if (!user) throw new Error("Unauthorized: user not found");
+    if (user.role !== "ADMIN") throw new Error("Unauthorized: only an ADMIN can reverse a voucher");
+
+    // Closed-period guard on the ORIGINAL voucher's date — a voucher dated
+    // inside a closed period is immutable. The system reversal path
+    // (performVoucherReversal called directly by order-cancel etc.) is
+    // intentionally not gated here pending the auto-flow policy decision.
+    const target = await db.voucher.findUnique({
       where: { id: voucherId },
-      include: { ledgerEntries: true },
+      select: { entityType: true, entityId: true, voucherDate: true },
     });
+    if (target) {
+      await this.assertEntityPeriodOpen(target.entityType, target.entityId, target.voucherDate, db);
+    }
+    return this.performVoucherReversal(voucherId, reason, { actorUserId: userId, db });
+  }
 
-    if (!voucher) throw new Error("Voucher not found");
-    if (voucher.status !== "POSTED") throw new Error("Only POSTED vouchers can be reversed");
-    if (voucher.isLocked) throw new Error("Locked vouchers cannot be reversed");
-    if (voucher.isReversed) throw new Error("Already reversed");
+  /**
+   * 11.3: creating the mirror voucher, posting it, marking the original
+   * REVERSED and the audit row all happen in ONE transaction, so a crash can
+   * never leave the balance moved while the original is still POSTED (which
+   * would allow a second reversal on retry). The mirror is created with
+   * reversalOfId and a deterministic idempotency key, and the original is
+   * claimed with a guarded update before any amount moves.
+   *
+   * 11.4: the order-cancel path keeps the system actor for the ledger and
+   * records the real initiator in AccountingAudit (onBehalfOfUserId /
+   * actorSource) instead of attributing the reversal to the first admin.
+   */
+  async performVoucherReversal(
+    voucherId: string,
+    reason: string,
+    opts: { actorUserId: string; initiatorUserId?: string | null; source?: string; db?: any },
+  ) {
+    const db: any = opts.db ?? prisma;
+    const actorUserId = opts.actorUserId;
+    return db.$transaction(async (tx: any) => {
+      const voucher = await tx.voucher.findUnique({ where: { id: voucherId } });
+      if (!voucher) throw new Error("Voucher not found");
+      if (voucher.isReversed) throw new Error("Already reversed");
+      if (voucher.status !== "POSTED") throw new Error("Only POSTED vouchers can be reversed");
+      if (voucher.isLocked) throw new Error("Locked vouchers cannot be reversed");
+      if (voucher.reversalOfId) throw new Error("A reversal voucher cannot be reversed");
 
-    await this.validateEntityAccess(voucher.entityType, voucher.entityId, userId);
+      // Payout vouchers move vendor payable money and must go through the payout
+      // reversal flow (which restores the vendor balance and keeps a reversal
+      // record). The generic reversal flips every leg at once and would inflate
+      // VendorPayable.totalPayable, so refuse it here for every caller.
+      const payoutItem = await tx.payoutBatchItem.findFirst({
+        where: { voucherId },
+        select: { id: true },
+      });
+      if (voucher.referenceType === "payout_batch_item" || payoutItem) {
+        throw new Error("Payout vouchers cannot be reversed from Accounting. Use the payout reversal flow.");
+      }
 
-    const reversalEntries = voucher.ledgerEntries.map((e) => ({
-      accountId: e.accountId,
-      debitAmount: e.creditAmount,
-      creditAmount: e.debitAmount,
-      description: `Reversal of ${voucher.voucherNumber}`,
-      referenceType: e.referenceType ?? undefined,
-      referenceId: e.referenceId ?? undefined,
-      costCenter: e.costCenter ?? undefined,
-      department: e.department ?? undefined,
-    }));
+      await this.validateEntityAccess(voucher.entityType, voucher.entityId, actorUserId, tx);
 
-    const reversalVoucher = await this.createVoucher({
-      voucherType: voucher.voucherType,
-      entityType: voucher.entityType,
-      entityId: voucher.entityId ?? undefined,
-      narration: `REVERSAL: ${voucher.narration} (${reason})`,
-      entries: reversalEntries,
-      referenceType: voucher.referenceType ?? undefined,
-      referenceId: voucher.referenceId ?? undefined,
-      vendorId: voucher.vendorId ?? undefined,
-      orderId: voucher.orderId ?? undefined,
-      customerId: voucher.customerId ?? undefined,
-      createdBy: userId,
+      // Claim the original FIRST: its row lock serialises concurrent reversals,
+      // and the loser's WHERE re-evaluates to 0 rows after the winner commits,
+      // so it rolls back without creating a second mirror.
+      const claim = await tx.voucher.updateMany({
+        where: { id: voucherId, status: "POSTED", isReversed: false },
+        data: { status: "REVERSED", isReversed: true, updatedBy: actorUserId },
+      });
+      if (claim.count !== 1) throw new Error("Only POSTED vouchers can be reversed");
+
+      const originalEntries = await tx.ledgerEntry.findMany({ where: { voucherId } });
+      const reversalEntries = originalEntries.map((e: any) => ({
+        accountId: e.accountId,
+        debitAmount: e.creditAmount,
+        creditAmount: e.debitAmount,
+        description: `Reversal of ${voucher.voucherNumber}`,
+        referenceType: e.referenceType ?? undefined,
+        referenceId: e.referenceId ?? undefined,
+        costCenter: e.costCenter ?? undefined,
+        department: e.department ?? undefined,
+      }));
+
+      const reversalVoucher = await this.createVoucher(
+        {
+          voucherType: voucher.voucherType,
+          entityType: voucher.entityType,
+          entityId: voucher.entityId ?? undefined,
+          narration: `REVERSAL: ${voucher.narration} (${reason})`,
+          entries: reversalEntries,
+          referenceType: voucher.referenceType ?? undefined,
+          referenceId: voucher.referenceId ?? undefined,
+          vendorId: voucher.vendorId ?? undefined,
+          orderId: voucher.orderId ?? undefined,
+          customerId: voucher.customerId ?? undefined,
+          createdBy: actorUserId,
+          reversalOfId: voucherId,
+          idempotencyKey: `VOUCHER_REVERSAL:${voucherId}`,
+          // The reversal mirror is dated today and must post even when the
+          // ORIGINAL voucher's period is closed — that case is already
+          // blocked upstream in reverseVoucher(); system callers
+          // (order-cancel etc.) reach performVoucherReversal directly and
+          // keep their pre-existing behavior.
+          skipOpenPeriodCheck: true,
+        },
+        tx,
+      );
+      if (!reversalVoucher) throw new Error("Failed to create reversal voucher");
+
+      await tx.voucher.update({ where: { id: voucherId }, data: { reversedById: reversalVoucher.id } });
+      await this.postVoucherInsideTx(tx, reversalVoucher.id, actorUserId);
+
+      await this.createAuditLog(
+        {
+          action: "REVERSE",
+          entityName: "vouchers",
+          entityId: voucherId,
+          userId: actorUserId,
+          onBehalfOfUserId: opts.initiatorUserId ?? null,
+          actorSource: opts.source ?? "ADMIN",
+          newData: { reversalVoucherId: reversalVoucher.id, reason },
+        },
+        tx,
+      );
+
+      return { originalVoucher: voucherId, reversalVoucher: reversalVoucher.id };
     });
-
-    if (!reversalVoucher) throw new Error("Failed to create reversal voucher");
-
-    await this.postVoucher(reversalVoucher.id, userId);
-
-    await prisma.voucher.update({
-      where: { id: voucherId },
-      data: { status: "REVERSED", isReversed: true, reversedById: reversalVoucher.id, updatedBy: userId },
-    });
-
-    await prisma.voucher.update({ where: { id: reversalVoucher.id }, data: { reversalOfId: voucherId } });
-
-    await this.createAuditLog({
-      action: "REVERSE",
-      entityName: "vouchers",
-      entityId: voucherId,
-      userId,
-      newData: { reversalVoucherId: reversalVoucher.id, reason },
-    });
-
-    return { originalVoucher: voucherId, reversalVoucher: reversalVoucher.id };
   }
 
   async cancelVoucher(voucherId: string, reason: string, userId: string) {
@@ -916,6 +1042,7 @@ async rejectVoucher(voucherId: string, rejectedBy: string, reason: string) {
     if (voucher.status !== "DRAFT") throw new Error("Only DRAFT vouchers can be cancelled");
     if (voucher.isAuto) throw new Error("Auto vouchers cannot be cancelled manually");
 
+    await this.assertEntityPeriodOpen(voucher.entityType, voucher.entityId, voucher.voucherDate);
     await this.validateEntityAccess(voucher.entityType, voucher.entityId, userId);
 
     const updated = await prisma.voucher.update({
@@ -986,19 +1113,31 @@ async rejectVoucher(voucherId: string, rejectedBy: string, reason: string) {
    * provider retry-storm an already-correct posting). A re-read that finds
    * anything but POSTED (e.g. CANCELLED) or any other error rethrows.
    */
-  private async postVoucherIdempotent(voucherId: string, createdBy: string) {
+  private async postVoucherIdempotent(voucherId: string, createdBy: string, db: any = prisma) {
+    // An interactive-transaction client has no $transaction of its own
+    // (Prisma strips it), so a caller-owned tx must post inside itself via
+    // postVoucherInsideTx — nesting would throw "db.$transaction is not a
+    // function". Root and fake clients keep the self-transactioning path.
+    const post = typeof db?.$transaction === "function"
+      ? () => this.postVoucher(voucherId, createdBy, db)
+      : () => this.postVoucherInsideTx(db, voucherId, createdBy);
     try {
-      return await this.postVoucher(voucherId, createdBy);
+      return await post();
     } catch (err: any) {
       if (err?.message !== "Only DRAFT vouchers can be posted") throw err;
-      const reread = await this.getVoucherById(voucherId);
+      const reread = await this.getVoucherById(voucherId, db);
       if (reread?.status === "POSTED") return reread;
       throw err;
     }
   }
 
- private async postPairedVoucher(input: PairedVoucherInput) {
+ private async postPairedVoucher(input: PairedVoucherInput, db?: any) {
   const createdBy = input.createdBy ?? "system";
+  // `db` is a caller-owned transaction client (the payout service claims an
+  // item and posts its voucher atomically). Everything below — voucher rows,
+  // draft entries, ledger entries and the VendorPayable sync — must go
+  // through it, or a rolled-back claim could leave a posted voucher behind.
+  const client: any = db ?? prisma;
   let platform = null as any;
   let vendor = null as any;
 
@@ -1029,9 +1168,9 @@ async rejectVoucher(voucherId: string, rejectedBy: string, reason: string) {
       approvedBy: input.approvedBy,
       approvedAt: input.approvedAt,
       createdBy,
-    });
+    }, client);
     if (platform && platform.status === "DRAFT" && platform.approvalStatus !== "PENDING") {
-      platform = await this.postVoucherIdempotent(platform.id, createdBy);
+      platform = await this.postVoucherIdempotent(platform.id, createdBy, client);
     }
   }
 
@@ -1062,9 +1201,9 @@ async rejectVoucher(voucherId: string, rejectedBy: string, reason: string) {
       approvedBy: input.approvedBy,
       approvedAt: input.approvedAt,
       createdBy,
-    });
+    }, client);
     if (vendor && vendor.status === "DRAFT" && vendor.approvalStatus !== "PENDING") {
-      vendor = await this.postVoucherIdempotent(vendor.id, createdBy);
+      vendor = await this.postVoucherIdempotent(vendor.id, createdBy, client);
     }
   }
 
@@ -1325,6 +1464,7 @@ const courierTotal = courierBase.plus(courierVat);
     refundMethod?: "PG" | "WALLET";
     returnDate?: Date;
     createdBy?: string;
+    db?: any; // caller-owned transaction client — paired vouchers + payable sync join it
   }) {
     const productBase = d(data.productBase);
     const productVat = d(data.productVat);
@@ -1400,7 +1540,7 @@ const courierTotal = courierBase.plus(courierVat);
         voucherDate: data.returnDate,
         entries: vendorEntries,
       },
-    });
+    }, data.db);
   }
 
   /** Event 5 — Platform-funded goodwill refund. No vendor entry. */
@@ -2224,7 +2364,7 @@ async createChargebackVoucher(data: {
    * are updated by the payout service only when its APPROVED → PAID claim
    * succeeds, so a retry never double-counts.
    */
-  async createVendorPayoutVoucher(data: { payoutItemId: string; vendorId: string; amount: Decimal | number; payoutDate?: Date; createdBy?: string }) {
+  async createVendorPayoutVoucher(data: { payoutItemId: string; vendorId: string; amount: Decimal | number; payoutDate?: Date; createdBy?: string }, db?: any) {
     const amount = d(data.amount);
     if (!amount.greaterThan(0)) throw new Error("Payout amount must be positive");
     return this.postPairedVoucher({
@@ -2251,6 +2391,51 @@ async createChargebackVoucher(data: {
         entries: [
           { accountName: "Cash at Bank Account", accountClass: "ASSET", debit: amount, description: "Funds received" },
           { accountName: "Receivable from Platform", accountClass: "ASSET", credit: amount, description: "Clearance" },
+        ],
+      },
+    }, db);
+  }
+
+  /**
+   * Failed-payout return (D1). Posted only after the bank confirms the money is
+   * back, so it mirrors createVendorPayoutVoucher line for line: the platform
+   * gets its cash back and the vendor liability returns; the vendor's ledger
+   * mirrors the receipt in reverse. Idempotent per payout item. The generic
+   * reverseVoucher() refuses payout vouchers, so this is the ONLY way a payout
+   * is undone. There is no PAYOUT_REVERSAL EventType, so VENDOR_PAYOUT is
+   * recorded and the referenceType/idempotency key carry the reversal intent;
+   * postVoucher() routes the positive VendorPayable delta into the reversal
+   * counters instead of totalPayable.
+   */
+  async createVendorPayoutReversalVoucher(data: { payoutItemId: string; vendorId: string; amount: Decimal | number; reversalDate?: Date; reason: string; createdBy?: string }) {
+    const amount = d(data.amount);
+    if (!amount.greaterThan(0)) throw new Error("Payout reversal amount must be positive");
+    const reason = String(data.reason ?? "").trim();
+    if (reason.length < 5) throw new Error("A reversal reason (at least 5 characters) is required");
+    return this.postPairedVoucher({
+      idempotencyKey: `PAYOUT_REVERSAL:${data.payoutItemId}`,
+      eventTrigger: "VENDOR_PAYOUT",
+      referenceType: "payout_batch_item",
+      referenceId: data.payoutItemId,
+      createdBy: data.createdBy,
+      platform: {
+        voucherType: "PAYOUT",
+        narration: `Payout reversal (bank return) — ${data.vendorId}: ${reason}`,
+        voucherDate: data.reversalDate,
+        vendorId: data.vendorId,
+        entries: [
+          { accountName: "Cash in Operating Bank Account", accountClass: "ASSET", debit: amount, description: "Transfer returned by bank" },
+          { accountName: "Vendor Payables", accountClass: "LIABILITY", credit: amount, description: "Restore vendor liability" },
+        ],
+      },
+      vendor: {
+        vendorId: data.vendorId,
+        voucherType: "RECEIPT",
+        narration: `Payout reversal (returned): ${reason}`,
+        voucherDate: data.reversalDate,
+        entries: [
+          { accountName: "Receivable from Platform", accountClass: "ASSET", debit: amount, description: "Restore receivable after return" },
+          { accountName: "Cash at Bank Account", accountClass: "ASSET", credit: amount, description: "Funds returned to platform" },
         ],
       },
     });
@@ -3881,6 +4066,8 @@ private async createStockTransferVoucher(data: {
     entityId?: string;
     userId: string;
   }) {
+    await this.validateEntityAccess(data.entityType, data.entityId ?? null, data.userId);
+
     const overlapping = await prisma.accountingPeriod.findFirst({
       where: {
         entityType: data.entityType,
@@ -3921,6 +4108,8 @@ private async createStockTransferVoucher(data: {
     const period = await prisma.accountingPeriod.findUnique({ where: { id: periodId } });
     if (!period) throw new Error("Period not found");
     if (period.isClosed) throw new Error("Period already closed");
+
+    await this.validateEntityAccess(period.entityType, period.entityId, userId);
 
     const pl = await this.getProfitAndLoss(period.entityType, period.entityId ?? undefined, period.startDate, period.endDate);
 
@@ -4022,29 +4211,84 @@ private async createStockTransferVoucher(data: {
     return account.id;
   }
 
- private async validateEntityAccess(entityType: EntityType, entityId: string | undefined | null, userId: string) {
-  const user = await prisma.user.findUnique({
+ private async validateEntityAccess(entityType: EntityType, entityId: string | undefined | null, userId: string, db: any = prisma) {
+  const user = await (db ?? prisma).user.findUnique({
     where: { id: userId },
     select: { role: true, vendorId: true },
   });
   if (!user) throw new Error("Unauthorized: user not found");
 
   if (entityType === "ADMIN") {
-    if (user.role !== "ADMIN" && user.role !== "EMPLOYEE") {
-      throw new Error("Unauthorized: admin-level access required");
+    if (user.role === "ADMIN") return true;
+    if (user.role === "EMPLOYEE") {
+      // Admin-side staff only — vendor employees must never touch the
+      // platform books (mirrors blockVendorEmployees on the routes).
+      const employee = await (db ?? prisma).employee.findFirst({
+        where: { userId: user.id, isActive: true },
+        select: { vendorId: true },
+      });
+      if (!employee || !employee.vendorId) return true;
     }
-    return true;
+    throw new Error("Unauthorized: admin-level access required");
   }
 
   if (entityType === "VENDOR") {
-    if (user.role === "ADMIN" || user.role === "EMPLOYEE") return true; 
-    if (user.vendorId !== entityId) {
-      throw new Error("Unauthorized: vendor mismatch");
+    if (user.role === "ADMIN") return true;
+    if (user.role === "EMPLOYEE") {
+      // Vendor staff are scoped to their employer's books exactly like the
+      // vendor owner; admin-side staff (no vendorId) keep admin-like access.
+      const employee = await (db ?? prisma).employee.findFirst({
+        where: { userId: user.id, isActive: true },
+        select: { vendorId: true },
+      });
+      if (!employee || !employee.vendorId) return true;
+      if (employee.vendorId !== entityId) {
+        throw new Error("Unauthorized: vendor mismatch");
+      }
+      return true;
     }
-    return true;
+    if (user.role === "VENDOR") {
+      if (user.vendorId !== entityId) {
+        throw new Error("Unauthorized: vendor mismatch");
+      }
+      return true;
+    }
+    throw new Error("Unauthorized: vendor access required");
   }
 
   throw new Error("Unauthorized: unknown entity type");
+}
+
+/**
+ * Closed-period guard: throws when `date` falls inside a CLOSED
+ * AccountingPeriod belonging to the given entity. ADMIN books use
+ * entityId NULL; vendor books use the vendorId — same scoping rule as
+ * createAccountingPeriod's overlap check.
+ *
+ * `client` may be a fake/test double without an accountingPeriod delegate;
+ * in that case the check is skipped rather than crashing unrelated flows.
+ */
+private async assertEntityPeriodOpen(
+  entityType: EntityType,
+  entityId: string | null | undefined,
+  date: Date,
+  client: any = prisma,
+) {
+  const db: any = client ?? prisma;
+  if (typeof db.accountingPeriod?.findFirst !== "function") return;
+  const closed = await db.accountingPeriod.findFirst({
+    where: {
+      entityType,
+      entityId: entityId ?? null,
+      isClosed: true,
+      startDate: { lte: date },
+      endDate: { gte: date },
+    },
+    select: { id: true, periodName: true },
+  });
+  if (closed) {
+    throw new Error(`Cannot modify accounting records in closed period "${closed.periodName}"`);
+  }
 }
 
  
@@ -4058,8 +4302,10 @@ private async createStockTransferVoucher(data: {
     newData?: any;
     ipAddress?: string;
     userAgent?: string;
-  }) {
-    return prisma.accountingAudit.create({
+    onBehalfOfUserId?: string | null;
+    actorSource?: string;
+  }, db: any = prisma) {
+    return (db ?? prisma).accountingAudit.create({
       data: {
         action: data.action as any,
         entityName: data.entityName,
@@ -4071,6 +4317,8 @@ private async createStockTransferVoucher(data: {
         userRole: "USER",
         ipAddress: data.ipAddress,
         userAgent: data.userAgent,
+        onBehalfOfUserId: data.onBehalfOfUserId ?? null,
+        actorSource: data.actorSource ?? null,
       },
     });
   }

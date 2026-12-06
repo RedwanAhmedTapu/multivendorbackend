@@ -58,7 +58,6 @@ export function createAdminSubscriptionRouter(get: () => SubscriptionService = s
   r.post("/offers/:id/:action", handle(async (req, res) => res.json({ success: true, data: await s().setOfferStatus(req.params.id, req.params.action, req.body?.reason, actorOf(req)) })));
 
   r.get("/transactions", handle(async (req, res) => res.json({ success: true, data: await s().listPayments({ vendorId: qStr(req.query.vendorId), status: qStr(req.query.status), from: qStr(req.query.from), to: qStr(req.query.to), page: qInt(req.query.page), pageSize: qInt(req.query.pageSize) }) })));
-  r.post("/transactions/:id/confirm", handle(async (req, res) => res.json({ success: true, data: await s().confirmPayment(req.params.id, req.body ?? {}, actorOf(req)) })));
   r.post("/transactions/:id/status", handle(async (req, res) => res.json({ success: true, data: await s().setPaymentStatus(req.params.id, String(req.body?.status ?? ""), req.body?.reason, actorOf(req)) })));
 
   return r;
@@ -72,11 +71,10 @@ export function createVendorSubscriptionRouter(get: () => SubscriptionService = 
   r.get("/plans", handle(async (req, res) => res.json({ success: true, data: await s().vendorPlans(vendorOf(req)) })));
   r.get("/current", handle(async (req, res) => res.json({ success: true, data: await s().vendorCurrent(vendorOf(req)) })));
   r.get("/payments", handle(async (req, res) => res.json({ success: true, data: await s().vendorPayments(vendorOf(req)) })));
+  // Re-checks the vendor's recent unfinished online payments with the gateway.
+  r.post("/payments/sync", handle(async (req, res) => res.json({ success: true, data: await s().syncPendingPayments(vendorOf(req)) })));
   r.get("/entitlements", handle(async (req, res) => res.json({ success: true, data: await s().entitlementsFor(vendorOf(req)) })));
-  r.post("/requests", handle(async (req, res) => {
-    const out = await s().vendorRequestPlan(vendorOf(req), req.body ?? {});
-    res.status(out.status === "ACTIVE" || !("duplicate" in out && out.duplicate) ? 201 : 200).json({ success: true, data: out });
-  }));
-  r.post("/requests/:id/cancel", handle(async (req, res) => res.json({ success: true, data: await s().vendorCancelRequest(vendorOf(req), req.params.id) })));
+  // Pays through the admin-activated gateway; the plan starts on verified payment.
+  r.post("/checkout", handle(async (req, res) => res.status(201).json({ success: true, data: await s().startCheckout(vendorOf(req), req.body ?? {}) })));
   return r;
 }

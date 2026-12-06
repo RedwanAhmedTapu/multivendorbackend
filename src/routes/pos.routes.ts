@@ -32,7 +32,19 @@ router.use(...posSessionGate);
 router.get("/subscription", c.getSubscription.bind(c));
 router.get("/subscription/plans", billing.listPlans.bind(billing));
 router.get("/subscription/payments", authorizeRoles("VENDOR"), billing.listPayments.bind(billing));
-router.post("/subscription/checkout", authorizeRoles("VENDOR"), billing.checkout.bind(billing));
+// Legacy POS checkout is retired: plans are bought once, through the unified
+// subscription checkout. Old clients get a clear pointer instead of a second
+// parallel billing flow. In-flight legacy gateway callbacks still verify
+// (see posBillingCallbackRoutes).
+router.post("/subscription/checkout", authorizeRoles("VENDOR"), (_req, res) => {
+  res.status(410).json({
+    success: false,
+    code: "SUBSCRIPTION_CHECKOUT_MOVED",
+    message: "Plans are bought under Subscription now.",
+    redirectTo: "/vendor-dashboard/subscription",
+    endpoint: "/api/vendor/subscription/checkout",
+  });
+});
 
 // ── who am I at the POS (session-derived) ──────────────────────────────────
 router.get("/me", c.me.bind(c));

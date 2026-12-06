@@ -259,3 +259,47 @@ export const authorizeRoles = (...allowedRoles: string[]) => {
     next();
   };
 };
+
+// ── 9. Optional auth ──────────────────────────────────────────
+// Same verification as authenticateUser, but NEVER rejects: missing,
+// malformed or expired tokens simply continue anonymously (req.user stays
+// unset). For public endpoints that personalize when a session exists —
+// e.g. /products/recommendations skipping the recentlyViewed source for
+// guests. Only for routes where every downstream consumer treats
+// req.user as optional; req.user.id is the raw User.id here.
+export const optionalAuthenticateUser = async (
+  req: AuthRequest,
+  _res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith("Bearer ")) return next();
+
+    const token = authHeader.slice(7).trim();
+    if (!token) return next();
+
+    const decoded = jwt.verify(token, ACCESS_TOKEN_SECRET, { algorithms: ["HS256"] });
+    if (!isValidPayload(decoded)) return next();
+
+    const user = await prisma.user.findUnique({
+      where: { id: decoded.id },
+      select: { id: true, name: true, email: true, role: true, isActive: true, vendorId: true },
+    });
+    if (!user || !user.isActive) return next();
+    if (user.role.toUpperCase() !== decoded.role.toUpperCase()) return next();
+
+    req.user = {
+      id: user.id,
+      rawId: user.id,
+      role: user.role.toUpperCase(),
+      email: user.email,
+      name: user.name,
+      vendorId: user.vendorId,
+      employeeId: null,
+    };
+    next();
+  } catch {
+    next();
+  }
+};

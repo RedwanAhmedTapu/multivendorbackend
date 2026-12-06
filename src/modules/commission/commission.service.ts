@@ -8,10 +8,17 @@ import {
   clampPercent,
   CommissionConfigError,
   getGlobalDefaultRate,
+  loadCommissionPreload,
+  loadCommissionPreloadForBadge,
+  normalizeDiscountType,
   recordRateChange,
+  resolveCommissionBreakdown,
+  resolveCommissionForCategory,
   resolveVendorCommissionPercent,
   resolveVendorCommissionPercentsBulk,
   roundPercent,
+  type CommissionChain,
+  type CommissionPreload,
 } from "./commission-rate.service.ts";
 
 const db = prisma as any;
@@ -258,31 +265,50 @@ export async function listVendorsWithRates(query: {
   ]);
 
   const ids = vendors.map((vendor) => vendor.id);
-  const [{ rates, globalDefault }, commissionRows, assignments, badges] = await Promise.all([
+  const [{ rates, globalDefault }, commissionRows, assignments, badges, rules] = await Promise.all([
     resolveVendorCommissionPercentsBulk(ids),
     prisma.vendorCommission.findMany({ where: { vendorId: { in: ids } } }),
     db.vendorBadgeAssignment ? db.vendorBadgeAssignment.findMany({ where: { vendorId: { in: ids } } }) : [],
     db.vendorBadge ? db.vendorBadge.findMany() : [],
+    db.badgeCommissionRule ? db.badgeCommissionRule.findMany() : [],
   ]);
 
   const badgeById = new Map<string, any>(badges.map((badge: any) => [badge.id, badge]));
   const assignmentByVendor = new Map<string, any>(assignments.map((row: any) => [row.vendorId, row]));
+  const ruleByBadge = new Map<string, any>();
+  for (const rule of [...(rules as any[])].sort(
+    (a: any, b: any) =>
+      (b.priority ?? 0) - (a.priority ?? 0) || new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+  )) {
+    if (!ruleByBadge.has(rule.badgeId)) ruleByBadge.set(rule.badgeId, rule);
+  }
 
   const rows = vendors.map((vendor) => {
     const resolved = rates.get(vendor.id)!;
     const overrides = commissionRows.filter((row: any) => row.vendorId === vendor.id);
     const badge = badgeById.get(assignmentByVendor.get(vendor.id)?.badgeId);
+    const badgeRule = badge ? ruleByBadge.get(badge.id) : null;
     return {
       id: vendor.id,
       storeName: vendor.storeName,
       email: vendor.email,
       status: vendor.status,
       effectiveRate: resolved.rate,
+      // Rate before the vendor-wide relative adjustment, so the UI can show
+      // "+2% of base (= +0.2 pt)" without a second request.
+      baseRate: resolved.breakdown?.afterBadge ?? resolved.rate,
       source: resolved.source,
       adjustment: resolved.adjustment,
       overrideCount: overrides.filter((row: any) => row.categoryId !== null).length,
       hasVendorWideOverride: overrides.some((row: any) => row.categoryId === null),
-      badge: badge ? { id: badge.id, name: badge.name } : null,
+      badge: badge
+        ? {
+            id: badge.id,
+            name: badge.name,
+            discountType: normalizeDiscountType(badgeRule?.discountType),
+            discountValue: roundPercent(badgeRule?.discountValue ?? 0),
+          }
+        : null,
     };
   });
 
@@ -299,7 +325,7 @@ export async function getVendorCommissionDetail(vendorId: string) {
   const ctx = await loadCategoryPaths();
   const [{ overrides, adjustment }, resolved, assignment] = await Promise.all([
     vendorOverrideSummary(vendorId),
-    resolveVendorCommissionPercent(vendorId, null),
+    resolveCommissionBreakdown(vendorId, null),
     db.vendorBadgeAssignment.findUnique({ where: { vendorId } }),
   ]);
   const badge = assignment ? await db.vendorBadge.findUnique({ where: { id: assignment.badgeId } }) : null;
@@ -309,6 +335,7 @@ export async function getVendorCommissionDetail(vendorId: string) {
     effectiveRate: resolved.rate,
     source: resolved.source,
     adjustment: adjustment ? { mode: adjustment.mode, value: Number(adjustment.value), note: adjustment.note } : null,
+    breakdown: resolved.breakdown ?? null,
     badge: badge ? { id: badge.id, name: badge.name } : null,
     overrides: overrides.map((o: any) => ({
       id: o.id,
@@ -323,6 +350,340 @@ export async function getVendorCommissionDetail(vendorId: string) {
       orderBy: { createdAt: "desc" },
       take: 50,
     }),
+  };
+}
+
+/** Rate checker: the full resolution chain for one vendor + category. */
+export async function getRateCheck(vendorId: string, categoryId: string | null) {
+  const vendor = await prisma.vendor.findUnique({ where: { id: vendorId }, select: { id: true, storeName: true } });
+  if (!vendor) throw new CommissionConfigError("Vendor not found");
+  let category: { id: string; path: string } | null = null;
+  if (categoryId) {
+    const ctx = await loadCategoryPaths();
+    if (!ctx.byId.has(categoryId)) throw new CommissionConfigError("Category not found");
+    category = { id: categoryId, path: ctx.pathOf(ctx.byId.get(categoryId)!) };
+  }
+  const resolved = await resolveCommissionBreakdown(vendorId, categoryId);
+  return {
+    vendor,
+    category,
+    source: resolved.source,
+    effectiveRate: resolved.rate,
+    amountOn10000: roundPercent((10000 * resolved.rate) / 100),
+    adjustment: resolved.adjustment ?? null,
+    breakdown: resolved.breakdown ?? null,
+  };
+}
+
+/* ─── rate checker: every leaf category for one vendor ───────────────────── */
+
+export type RateCheckPayBy = "VENDOR_WIDE" | "VENDOR_SPECIFIC" | "BADGE" | "STANDARD";
+
+function formatRateAdjustment(adjustment: CommissionChain["adjustment"]): string | null {
+  if (!adjustment) return null;
+  const value = roundPercent(adjustment.value);
+  const signed = value > 0 ? `+${value}` : String(value);
+  return adjustment.mode === "DELTA_PERCENT" ? `${signed}% of the base` : `${signed} pts`;
+}
+
+/** Mirrors the badge discount check in `computeCommissionResolution` (value > 0). */
+function preloadBadgeApplies(preload: CommissionPreload): boolean {
+  const badge = preload.badge;
+  if (!badge) return false;
+  const rule = badge.rule;
+  if (!rule) return false;
+  if (clampPercent(Number(rule.discountValue) || 0) > 0) return true;
+  for (const override of badge.overrides.values()) {
+    if (clampPercent(Number(override.discountValue) || 0) > 0) return true;
+  }
+  return false;
+}
+
+function describePayBy(preload: CommissionPreload, payBy: RateCheckPayBy, withBadge: boolean): string {
+  const categoryCount = preload.vendorCategoryRates.size;
+  const plural = (n: number) => `${n} categor${n === 1 ? "y" : "ies"}`;
+  if (payBy === "VENDOR_WIDE") {
+    return categoryCount > 0
+      ? `Vendor-wide rate of ${preload.vendorWideRate}% applies everywhere; ${plural(categoryCount)} also have their own rate.`
+      : `Vendor-wide rate of ${preload.vendorWideRate}% applies to every category.`;
+  }
+  if (payBy === "VENDOR_SPECIFIC") {
+    return `Vendor-specific rates on ${plural(categoryCount)}; other categories follow ${withBadge ? "the badge discount" : "category and global rates"}.`;
+  }
+  if (payBy === "BADGE" && preload.badge) {
+    const rule = preload.badge.rule!;
+    const type = normalizeDiscountType(rule.discountType);
+    const value = clampPercent(Number(rule.discountValue) || 0);
+    const effect =
+      value > 0 ? `${value} ${type === "PERCENT" ? "% of the base" : "points"}` : "category-specific overrides";
+    return `${preload.badge.name} badge takes ${effect} off the category or global rate.`;
+  }
+  return "No vendor-specific rate or badge — every category follows the platform category rate or the global default.";
+}
+
+export const RATE_CHECK_RULES = [
+  "VENDOR_CATEGORY",
+  "VENDOR",
+  "BADGE",
+  "BADGE_CATEGORY",
+  "CATEGORY",
+  "GLOBAL_DEFAULT",
+] as const;
+export type RateCheckRuleFilter = (typeof RATE_CHECK_RULES)[number];
+
+export const RATE_CHECK_CHANGES = ["lower", "higher", "same"] as const;
+export type RateCheckChangeFilter = (typeof RATE_CHECK_CHANGES)[number];
+
+export type RateCheckQuery = {
+  search?: string;
+  onlyDifferent?: boolean;
+  rule?: string;
+  change?: string;
+  page?: number;
+  limit?: number;
+};
+
+type NormalizedRateCheckQuery = {
+  search: string;
+  onlyDifferent: boolean;
+  rule: RateCheckRuleFilter | null;
+  change: RateCheckChangeFilter | null;
+  page: number;
+  limit: number;
+};
+
+function normalizeRateCheckQuery(query: RateCheckQuery, strictPagination: boolean): NormalizedRateCheckQuery {
+  let rule: RateCheckRuleFilter | null = null;
+  if (query.rule !== undefined && query.rule !== "") {
+    if (!(RATE_CHECK_RULES as readonly string[]).includes(query.rule)) {
+      throw new CommissionConfigError("Invalid rule filter", 400);
+    }
+    rule = query.rule as RateCheckRuleFilter;
+  }
+
+  let change: RateCheckChangeFilter | null = null;
+  if (query.change !== undefined && query.change !== "") {
+    if (!(RATE_CHECK_CHANGES as readonly string[]).includes(query.change)) {
+      throw new CommissionConfigError("Invalid change filter", 400);
+    }
+    change = query.change as RateCheckChangeFilter;
+  }
+
+  let page: number;
+  let limit: number;
+  if (strictPagination) {
+    if (query.page !== undefined) {
+      if (!Number.isInteger(query.page) || query.page < 1) {
+        throw new CommissionConfigError("page must be an integer >= 1", 400);
+      }
+      page = query.page;
+    } else {
+      page = 1;
+    }
+    if (query.limit !== undefined) {
+      if (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > 100) {
+        throw new CommissionConfigError("limit must be an integer between 1 and 100", 400);
+      }
+      limit = query.limit;
+    } else {
+      limit = 25;
+    }
+  } else {
+    page = Math.max(1, Number(query.page) || 1);
+    limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
+  }
+
+  return {
+    search: query.search?.trim().toLowerCase() ?? "",
+    onlyDifferent: Boolean(query.onlyDifferent),
+    rule,
+    change,
+    page,
+    limit,
+  };
+}
+
+function buildRateCheckRows(ctx: Awaited<ReturnType<typeof loadCategoryPaths>>, preload: CommissionPreload) {
+  return ctx.cats
+    .filter((category) => ctx.isLeaf(category.id))
+    .map((category) => {
+      const { resolved, chain } = resolveCommissionForCategory(preload, category.id);
+      const preAdjustmentRate = resolved.adjustment ? resolved.breakdown!.afterBadge : resolved.rate;
+      return {
+        categoryId: category.id,
+        categoryPath: ctx.pathOf(category),
+        standardRate: chain.standardRate,
+        finalRate: resolved.rate,
+        delta: roundPercent(preAdjustmentRate - chain.standardRate),
+        adjustmentNote: formatRateAdjustment(chain.adjustment),
+        winner: resolved.source,
+        chain: chain.chain,
+      };
+    })
+    .sort((a, b) => a.categoryPath.localeCompare(b.categoryPath));
+}
+
+function filterAndPaginateRateCheck<
+  T extends { categoryPath: string; delta: number; winner: string },
+>(rows: T[], query: NormalizedRateCheckQuery) {
+  const scoped = rows.filter(
+    (row) => (!query.search || row.categoryPath.toLowerCase().includes(query.search)) && (!query.rule || row.winner === query.rule),
+  );
+
+  const lower = scoped.filter((row) => row.delta < 0).length;
+  const higher = scoped.filter((row) => row.delta > 0).length;
+  const same = scoped.filter((row) => row.delta === 0).length;
+
+  const filtered = scoped.filter((row) => {
+    if (query.onlyDifferent && row.delta === 0) return false;
+    if (query.change === "lower" && !(row.delta < 0)) return false;
+    if (query.change === "higher" && !(row.delta > 0)) return false;
+    if (query.change === "same" && row.delta !== 0) return false;
+    return true;
+  });
+
+  const total = filtered.length;
+  const start = (query.page - 1) * query.limit;
+  return {
+    rows: filtered.slice(start, start + query.limit),
+    lower,
+    higher,
+    same,
+    page: query.page,
+    limit: query.limit,
+    total,
+    pages: Math.ceil(total / query.limit) || 0,
+  };
+}
+
+/**
+ * Rate checker for one vendor across every leaf category. Queries are fixed:
+ * vendor + category tree + 4 preload reads (+ up to 4 badge reads), never one
+ * per category. Summary counts are computed over search + rule before
+ * change, onlyDifferent and pagination.
+ */
+export async function getVendorRateCheck(vendorId: string, query: RateCheckQuery = {}) {
+  const normalized = normalizeRateCheckQuery(query, false);
+  const vendor = await prisma.vendor.findUnique({ where: { id: vendorId }, select: { id: true, storeName: true } });
+  if (!vendor) throw new CommissionConfigError("Vendor not found");
+
+  const ctx = await loadCategoryPaths();
+  const preload = await loadCommissionPreload(
+    vendorId,
+    new Map(ctx.cats.map((category) => [category.id, category.parentId ?? null])),
+  );
+
+  const allRows = buildRateCheckRows(ctx, preload);
+  const paged = filterAndPaginateRateCheck(allRows, normalized);
+
+  const withBadge = preloadBadgeApplies(preload);
+  const payBy: RateCheckPayBy =
+    preload.vendorWideRate !== null
+      ? "VENDOR_WIDE"
+      : preload.vendorCategoryRates.size > 0
+        ? "VENDOR_SPECIFIC"
+        : withBadge
+          ? "BADGE"
+          : "STANDARD";
+
+  const adjustment =
+    preload.vendorWideRate === null && preload.adjustment
+      ? {
+          mode: (preload.adjustment.mode === "DELTA_PERCENT" ? "DELTA_PERCENT" : "DELTA_POINTS") as
+            | "DELTA_POINTS"
+            | "DELTA_PERCENT",
+          value: roundPercent(Number(preload.adjustment.value)),
+        }
+      : null;
+
+  return {
+    vendor: { id: vendor.id, name: vendor.storeName },
+    summary: {
+      payBy,
+      badgeName: withBadge ? preload.badge!.name : null,
+      detail: describePayBy(preload, payBy, withBadge),
+      lower: paged.lower,
+      higher: paged.higher,
+      same: paged.same,
+      adjustment,
+    },
+    rows: paged.rows,
+    page: paged.page,
+    limit: paged.limit,
+    total: paged.total,
+    pages: paged.pages,
+  };
+}
+
+/**
+ * Rate checker for one badge across every leaf category (vendor-specific
+ * rates and adjustments are excluded). Fixed number of queries.
+ */
+export async function getBadgeRateCheck(badgeId: string, query: RateCheckQuery = {}) {
+  const normalized = normalizeRateCheckQuery(query, true);
+  const ctx = await loadCategoryPaths();
+  const badgeResult = await loadCommissionPreloadForBadge(
+    badgeId,
+    new Map(ctx.cats.map((category) => [category.id, category.parentId ?? null])),
+  );
+
+  if (!badgeResult.preload) {
+    return {
+      badge: badgeResult.badge,
+      rule: badgeResult.rule,
+      summary: {
+        payBy: "BADGE" as const,
+        badgeName: badgeResult.badge.name,
+        detail: "No discount rule is configured for this badge yet.",
+        lower: 0,
+        higher: 0,
+        same: 0,
+        adjustment: null,
+      },
+      rows: [],
+      page: normalized.page,
+      limit: normalized.limit,
+      total: 0,
+      pages: 0,
+    };
+  }
+
+  const allRows = buildRateCheckRows(ctx, badgeResult.preload);
+  const paged = filterAndPaginateRateCheck(allRows, normalized);
+
+  let detail: string;
+  if (!badgeResult.badge.isActive) {
+    detail = `${badgeResult.badge.name} badge is inactive — vendors currently pay the standard category or global rate.`;
+  } else if (!badgeResult.rule?.isActive) {
+    detail = `Discount rule for ${badgeResult.badge.name} is disabled — vendors currently pay the standard category or global rate.`;
+  } else {
+    const value = badgeResult.rule.discountValue;
+    const effect =
+      value > 0
+        ? badgeResult.rule.discountType === "PERCENT"
+          ? `${value}% of the base`
+          : `${value}% off every category`
+        : "category-specific overrides";
+    detail = `${badgeResult.badge.name} badge takes ${effect} off the category or global rate.`;
+  }
+
+  return {
+    badge: badgeResult.badge,
+    rule: badgeResult.rule,
+    summary: {
+      payBy: "BADGE" as const,
+      badgeName: badgeResult.badge.name,
+      detail,
+      lower: paged.lower,
+      higher: paged.higher,
+      same: paged.same,
+      adjustment: null,
+    },
+    rows: paged.rows,
+    page: paged.page,
+    limit: paged.limit,
+    total: paged.total,
+    pages: paged.pages,
   };
 }
 

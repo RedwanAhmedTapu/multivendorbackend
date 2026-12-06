@@ -300,14 +300,14 @@ test("success callback enforces the same rule: foreign val_id → /payment/faile
   const h = install(w);
   try {
     const foreign = await unchanged(w, h, () => successPost({ tran_id: "T2", val_id: "V1" }));
-    assert.equal(foreign.redirectedTo, "https://shop.test/payment/failed");
+    assert.equal(foreign.redirectedTo, "https://shop.test/payment/failed?tran_id=T2");
     const ok = await successPost({ tran_id: "T1", val_id: "V1" });
     assert.equal(ok.redirectedTo, "https://shop.test/payment/success?tran_id=T1");
     assert.equal(summary(w, "O1", "PAY1", "T1"), "CONFIRMED PAID PAID SUCCESS CONFIRMED");
     // GET return without a val_id (query only) can never confirm.
     const res = fakeRes();
     await unchanged(w, h, () => PaymentController.success({ body: {}, query: { tran_id: "T2" } } as any, res));
-    assert.equal(res.redirectedTo, "https://shop.test/payment/failed");
+    assert.equal(res.redirectedTo, "https://shop.test/payment/failed?tran_id=T2");
   } finally {
     h.restore();
   }

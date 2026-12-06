@@ -4,11 +4,14 @@ import { CommissionConfigError } from "../modules/commission/commission-rate.ser
 import {
   applyBulkCommission,
   applyExcel,
+  getBadgeRateCheck,
   getCategoryRates,
   getCommissionOverview,
   getCommissionSettings,
   getExcelTemplate,
+  getRateCheck,
   getVendorCommissionDetail,
+  getVendorRateCheck,
   listRateHistory,
   listVendorsWithRates,
   previewBulkCommission,
@@ -27,6 +30,7 @@ import {
   recalculateBadge,
   removeBadgeCategoryOverride,
   setBadgeCategoryOverride,
+  setBadgeAssignmentExpiry,
   setBadgeRule,
   unassignBadge,
   updateBadge,
@@ -34,7 +38,7 @@ import {
 
 function fail(res: Response, error: unknown) {
   if (error instanceof CommissionConfigError) {
-    res.status(400).json({ success: false, message: error.message });
+    res.status(error.status).json({ success: false, message: error.message });
     return;
   }
   console.error("[commission]", error);
@@ -214,6 +218,74 @@ export class CommissionController {
     }
   };
 
+  /* ── rate checker ── */
+  rateCheck = async (req: AuthRequest, res: Response) => {
+    try {
+      const vendorId = typeof req.query.vendorId === "string" ? req.query.vendorId : "";
+      if (!vendorId) throw new CommissionConfigError("vendorId is required");
+      const categoryId = typeof req.query.categoryId === "string" && req.query.categoryId ? req.query.categoryId : null;
+      res.json({ success: true, data: await getRateCheck(vendorId, categoryId) });
+    } catch (error) {
+      fail(res, error);
+    }
+  };
+
+  /** Every leaf category for one vendor with its winning/losing rule chain. */
+  rateCheckVendor = async (req: AuthRequest, res: Response) => {
+    try {
+      const vendorId = String(req.params.vendorId ?? "");
+      if (!vendorId) throw new CommissionConfigError("vendorId is required");
+      const search = typeof req.query.search === "string" ? req.query.search.slice(0, 120) : undefined;
+      const onlyDifferent = req.query.onlyDifferent === "true" || req.query.onlyDifferent === "1";
+      const rule = typeof req.query.rule === "string" && req.query.rule ? req.query.rule : undefined;
+      const change = typeof req.query.change === "string" && req.query.change ? req.query.change : undefined;
+      const page = Math.floor(Number(req.query.page));
+      const limit = Math.floor(Number(req.query.limit));
+      res.json({
+        success: true,
+        data: await getVendorRateCheck(vendorId, {
+          search,
+          onlyDifferent,
+          rule,
+          change,
+          page: Number.isFinite(page) && page > 0 ? page : 1,
+          limit: Number.isFinite(limit) && limit > 0 ? limit : 25,
+        }),
+      });
+    } catch (error) {
+      fail(res, error);
+    }
+  };
+
+  /** Every leaf category for one badge (excluding vendor-specific overrides). */
+  rateCheckBadge = async (req: AuthRequest, res: Response) => {
+    try {
+      const badgeId = String(req.params.badgeId ?? "");
+      if (!badgeId) throw new CommissionConfigError("badgeId is required");
+      const search = typeof req.query.search === "string" ? req.query.search.slice(0, 120) : undefined;
+      const onlyDifferent = req.query.onlyDifferent === "true" || req.query.onlyDifferent === "1";
+      const rule = typeof req.query.rule === "string" && req.query.rule ? req.query.rule : undefined;
+      const change = typeof req.query.change === "string" && req.query.change ? req.query.change : undefined;
+      const page =
+        req.query.page !== undefined && req.query.page !== "" ? Number(req.query.page) : undefined;
+      const limit =
+        req.query.limit !== undefined && req.query.limit !== "" ? Number(req.query.limit) : undefined;
+      res.json({
+        success: true,
+        data: await getBadgeRateCheck(badgeId, {
+          search,
+          onlyDifferent,
+          rule,
+          change,
+          page,
+          limit,
+        }),
+      });
+    } catch (error) {
+      fail(res, error);
+    }
+  };
+
   /* ── badges ── */
   listBadges = async (_req: AuthRequest, res: Response) => {
     try {
@@ -251,7 +323,12 @@ export class CommissionController {
     try {
       res.json({
         success: true,
-        data: await setBadgeCategoryOverride(req.params.badgeId, req.body?.categoryId, req.body?.rate, req.user?.rawId),
+        data: await setBadgeCategoryOverride(
+          req.params.badgeId,
+          req.body?.categoryId,
+          { discountType: req.body?.discountType, discountValue: req.body?.discountValue },
+          req.user?.rawId,
+        ),
       });
     } catch (error) {
       fail(res, error);
@@ -273,7 +350,22 @@ export class CommissionController {
     try {
       const vendorIds: string[] = Array.isArray(req.body?.vendorIds) ? req.body.vendorIds : [];
       const mode = req.body?.mode === "AUTO" ? "AUTO" : "MANUAL";
-      res.json({ success: true, data: await assignBadge(req.params.badgeId, vendorIds, mode, req.user?.rawId) });
+      const validTo = req.body?.validTo ? new Date(req.body.validTo) : null;
+      if (validTo && Number.isNaN(validTo.getTime())) throw new CommissionConfigError("Invalid expiry date");
+      res.json({ success: true, data: await assignBadge(req.params.badgeId, vendorIds, mode, req.user?.rawId, validTo) });
+    } catch (error) {
+      fail(res, error);
+    }
+  };
+
+  setAssignmentExpiry = async (req: AuthRequest, res: Response) => {
+    try {
+      const raw = req.body?.validTo;
+      const validTo = raw === null || raw === undefined || raw === "" ? null : raw;
+      res.json({
+        success: true,
+        data: await setBadgeAssignmentExpiry(req.params.badgeId, req.params.vendorId, validTo, req.user?.rawId),
+      });
     } catch (error) {
       fail(res, error);
     }
@@ -289,7 +381,14 @@ export class CommissionController {
 
   eligibility = async (req: AuthRequest, res: Response) => {
     try {
-      res.json({ success: true, data: await badgeEligibilityPreview(req.params.badgeId) });
+      res.json({
+        success: true,
+        data: await badgeEligibilityPreview(req.params.badgeId, {
+          page: Number(req.query.page) || 1,
+          limit: Number(req.query.limit) || 25,
+          search: typeof req.query.search === "string" ? req.query.search : undefined,
+        }),
+      });
     } catch (error) {
       fail(res, error);
     }

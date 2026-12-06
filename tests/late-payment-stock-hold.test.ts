@@ -396,7 +396,7 @@ test("EPS and PayStation late payments are held the same way (never confirmed wi
     const h = install(w);
     const restoreEps = epsService.checkTransactionStatus;
     const restorePs = paystationService.checkTransactionStatus;
-    (epsService as any).checkTransactionStatus = async () => ({ status: "Success", raw: {} });
+    (epsService as any).checkTransactionStatus = async () => ({ status: "Success", totalAmount: "1500", transactionDate: "2026-01-01T10:05:00Z", raw: {} });
     (paystationService as any).checkTransactionStatus = async () => ({ status: "success", paymentAmount: 1500, trxId: "TRX", paymentMethod: "bkash", raw: {} });
     try {
       await paymentGatewayService.verifyAndConfirmByTransactionId("X1");

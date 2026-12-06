@@ -273,7 +273,7 @@ test("verified EPS payment confirms the sub-orders with the master; an unsuccess
   for (const [gateway, expectConfirmed] of [["Success", true], ["Failed", false]] as const) {
     const w = world({ payment: { method: "EPS", meta: { merchantTransactionId: "EPS1" } } });
     const s = install(w);
-    s.set(epsService, "checkTransactionStatus", async () => ({ status: gateway, raw: {} }));
+    s.set(epsService, "checkTransactionStatus", async () => ({ status: gateway, totalAmount: "1500", transactionDate: "2026-01-01T10:05:00Z", raw: {} }));
     try {
       const run = paymentGatewayService.verifyAndConfirmByTransactionId("EPS1");
       if (expectConfirmed) {

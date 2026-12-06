@@ -14,6 +14,8 @@ import { getPlatformSetting } from "../modules/shared/platform-settings.ts";
 import { reverseEvent0aForOrder } from "./order-accounting.service.ts";
 import { fraudCheckerService, type NormalizedFraudCheckResult } from "../modules/fraud-checker-module/index.ts";
 import courierService, { BOOKING_PENDING } from "./courier.service.ts";
+import { getActiveEnvironment, type ActiveEnvironment } from "../modules/courier/active-environment.ts";
+import { setOrderEnvironment } from "./order-environment.ts";
 import { packageWeightKg, shipmentWeightKg, PACKAGE_WEIGHT_SELECT } from "../modules/shared/package-weight.ts";
 import { effectivePrice, samePrice } from "../modules/shared/pricing.ts";
 import { lockRefundableBalance, newRefundNumber, refundIdempotencyKeysEnabled, REFUND_EPSILON } from "./refund-balance.ts";
@@ -74,6 +76,9 @@ const CUSTOMER_UNCANCELLABLE = ["SHIPPED", "DELIVERED", "RETURNED", "REFUNDED"];
 
 export type CancelBlockedReason = "ALREADY_CANCELLED" | "DISPATCHED" | "COURIER_BOOKING_ACTIVE";
 
+/** Online-payment window: unpaid online orders must be paid within 30 min of creation. */
+export const PAYMENT_WINDOW_MS = 30 * 60 * 1000;
+
 /** Pay Now: a PENDING order whose payment is PENDING, paid online (startPayNow re-checks under a lock). */
 export function payNowEligible(o: { status: string; paymentStatus: string; paymentmethod: string }): boolean {
   return o.status === "PENDING" && o.paymentStatus === "PENDING" && o.paymentmethod !== "COD";
@@ -88,6 +93,7 @@ export function customerOrderActions(order: {
   status: string;
   paymentStatus: string;
   paymentmethod: string;
+  paymentDeadlineAt?: Date | string | null;
   vendorOrders: { status: string; courierOrders?: { status: string; courierStatus?: string | null; courierTrackingId?: string | null }[] }[];
 }): { canPayNow: boolean; canCancel: boolean; cancelBlockedReason: CancelBlockedReason | null } {
   let cancelBlockedReason: CancelBlockedReason | null = null;
@@ -101,7 +107,11 @@ export function customerOrderActions(order: {
   ) {
     cancelBlockedReason = "COURIER_BOOKING_ACTIVE";
   }
-  return { canPayNow: payNowEligible(order), canCancel: cancelBlockedReason === null, cancelBlockedReason };
+  // The 30-minute window only gates orders that actually carry a deadline
+  // (online orders created after the feature; COD and legacy orders have NULL).
+  const paymentWindowOpen =
+    !order.paymentDeadlineAt || new Date(order.paymentDeadlineAt).getTime() > Date.now();
+  return { canPayNow: payNowEligible(order) && paymentWindowOpen, canCancel: cancelBlockedReason === null, cancelBlockedReason };
 }
 
 /**
@@ -211,6 +221,7 @@ const orderListSelect = {
   discountAmount: true,
   createdAt: true,
   confirmedAt: true,
+  paymentDeadlineAt: true,
   vendorOrders: {
     select: {
       id: true,
@@ -568,7 +579,8 @@ async function calculateVendorShippingCost(
     perWhLines.set(a.warehouseId, lines);
   }
 
-  return (await quoteWarehouseShipments(tx, vendorId, perWhLines, pricing.userLocationId)).total;
+  const environment = (await getActiveEnvironment()).environment;
+  return (await quoteWarehouseShipments(tx, vendorId, perWhLines, pricing.userLocationId, environment)).total;
 }
 
 /** One supplying warehouse's delivery quote within a vendor's shipment. */
@@ -595,34 +607,48 @@ async function quoteWarehouseShipments(
   vendorId: string,
   perWhLines: Map<string, { unitWeightKg: number; quantity: number }[]>,
   userLocationId: string,
+  environment: ActiveEnvironment,
 ): Promise<{ total: Decimal; shipments: WarehouseShipmentQuote[] }> {
   const warehouses = await db.vendorWarehouse.findMany({
     where: { id: { in: [...perWhLines.keys()] }, vendorId },
     select: { id: true, locationId: true, name: true, location: { select: { name: true } } },
   });
-  let total = new Decimal(0);
-  const shipments: WarehouseShipmentQuote[] = [];
-  for (const wh of warehouses) {
-    if (!wh.locationId) continue;
+  // Each warehouse's quote is a live courier HTTP call (Pathao/RedX pricing
+  // APIs) — previously serialized one warehouse at a time. Price them all
+  // concurrently, then validate/build in warehouse order so the result and
+  // its error semantics are identical to the serial loop.
+  const candidates = warehouses.flatMap((wh: any) => {
+    if (!wh.locationId) return [];
     const lines = perWhLines.get(wh.id) ?? [];
     const whQty = lines.reduce((s, l) => s + l.quantity, 0);
-    if (whQty <= 0) continue;
+    if (whQty <= 0) return [];
     // This warehouse's own shipment weight (never a global order weight).
-    const whWeight = shipmentWeightKg(lines);
-    const best = await courierService.getLowestDeliveryQuote(
-      [{ warehouseId: wh.id, locationId: wh.locationId }],
-      userLocationId,
-      whWeight,
-    );
+    return [{ wh, locationId: wh.locationId, whWeight: shipmentWeightKg(lines) }];
+  });
+  const quoted = await Promise.all(
+    candidates.map((c: any) =>
+      courierService
+        .getLowestDeliveryQuote(
+          [{ warehouseId: c.wh.id, locationId: c.locationId }],
+          userLocationId,
+          c.whWeight,
+          environment,
+        )
+        .then((best) => ({ c, best })),
+    ),
+  );
+  let total = new Decimal(0);
+  const shipments: WarehouseShipmentQuote[] = [];
+  for (const { c, best } of quoted) {
     if (typeof best?.charge !== 'number' || !Number.isFinite(best.charge) || best.charge < 0) {
       throw new Error("No courier available for this delivery route");
     }
     total = total.plus(best.charge);
     shipments.push({
-      warehouseId: wh.id,
-      warehouseName: wh.name ?? null,
-      locationName: wh.location?.name ?? null,
-      weightKg: whWeight,
+      warehouseId: c.wh.id,
+      warehouseName: c.wh.name ?? null,
+      locationName: c.wh.location?.name ?? null,
+      weightKg: c.whWeight,
       charge: money(best.charge),
       courierProviderId: best.courierProviderId,
       courierName: best.courierName,
@@ -678,10 +704,21 @@ export interface CheckoutQuoteVendor {
 export interface CheckoutQuote {
   quoteHash: string;
   userAddressId: string;
+  /** The live courier environment this quote was priced under. Stored on the
+   *  order at placement; booking refuses to run under a different one. */
+  environment: ActiveEnvironment;
   lines: CheckoutQuoteLine[];
   vendors: CheckoutQuoteVendor[];
   subtotal: number;
   shippingTotal: number;
+  /** Flat per-order platform fee included in grandTotal (see CHECKOUT_PLATFORM_FEE). */
+  platformFee: number;
+  /** Voucher discount subtracted from grandTotal (0 when none/invalid). */
+  voucherDiscount: number;
+  /** The voucher code the quote was priced with, if any. */
+  voucherCode: string | null;
+  /** Set when a requested voucher failed validation — discount is then 0. */
+  voucherError?: string;
   grandTotal: number;
   /** False while any vendor cannot be supplied or priced (vendors[].error). */
   complete: boolean;
@@ -691,26 +728,105 @@ export interface CheckoutQuote {
 
 const fx = (d: Decimal) => d.toFixed(4);
 
+/** Flat platform fee charged once per order, in BDT. Part of the checkout
+ *  quote — and therefore of quoteHash and grandTotal — so the amount the
+ *  customer reviews is exactly the amount placement charges. */
+export const CHECKOUT_PLATFORM_FEE = new Decimal(5);
+
+/**
+ * Voucher resolution for checkout quotes — same rules as
+ * customerOfferService.applyVoucherCode (offer.service.ts): active APPROVED
+ * offer with a voucherConfig code, validity window, usage limits, min order
+ * amount, applicable-product filter, PERCENTAGE/FIXED_AMOUNT discount.
+ * FREE_SHIPPING vouchers resolve to 0 here (delivery is already priced by the
+ * quote; shipping-free handling remains an offer-layer concern).
+ */
+async function resolveVoucherDiscount(
+  db: any,
+  input: {
+    userId: string | null;
+    code: string;
+    items: { productId: string; quantity: number; price: number; vendorId?: string | null }[];
+    subtotal: number;
+  },
+): Promise<Decimal> {
+  const offer = await db.offer.findFirst({
+    where: {
+      isActive: true,
+      status: "APPROVED",
+      voucherConfig: { code: { equals: input.code, mode: "insensitive" } },
+      validFrom: { lte: new Date() },
+      OR: [{ validTo: null }, { validTo: { gte: new Date() } }],
+    },
+    include: { voucherConfig: true, targetProducts: true, usageHistory: input.userId ? { where: { userId: input.userId } } : false },
+  });
+  if (!offer || offer.type !== "VOUCHER" || !offer.voucherConfig) {
+    throw new Error("Invalid or expired voucher code");
+  }
+  if (offer.totalUsageLimit != null && offer.currentUsageCount >= offer.totalUsageLimit) {
+    throw new Error("Voucher usage limit reached");
+  }
+  if (input.userId && offer.userUsageLimit != null) {
+    const userUses = Array.isArray(offer.usageHistory) ? offer.usageHistory.length : 0;
+    if (userUses >= offer.userUsageLimit) throw new Error("You have already used this voucher");
+  }
+  if (offer.minOrderAmount != null && input.subtotal < offer.minOrderAmount) {
+    throw new Error(`Minimum order amount ৳${offer.minOrderAmount} required for this voucher`);
+  }
+  const applicable = offer.applicableToAll
+    ? input.items
+    : input.items.filter((item) =>
+        offer.targetProducts.some((tp: any) => tp.productId === item.productId),
+      );
+  if (!applicable.length) throw new Error("Voucher is not applicable to items in your cart");
+  const applicableAmount = applicable.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  let discount = 0;
+  switch (offer.discountType) {
+    case "PERCENTAGE":
+      discount = (applicableAmount * offer.discountValue) / 100;
+      if (offer.maxDiscountAmount != null) discount = Math.min(discount, offer.maxDiscountAmount);
+      break;
+    case "FIXED_AMOUNT":
+      discount = Math.min(offer.discountValue, applicableAmount);
+      break;
+    default:
+      discount = 0;
+  }
+  return new Decimal(Math.round(discount * 100) / 100);
+}
+
 export async function buildCheckoutQuote(
   db: any,
   input: {
     userAddressId: string;
     userLocationId: string;
     lines: { cartItemId: string; variantId: string; quantity: number; cartPrice: number }[];
+    /** Customer id — needed for voucher usage-limit checks. */
+    userId?: string | null;
+    /** Optional voucher code; validated here so preview and placement agree. */
+    voucherCode?: string | null;
   },
 ): Promise<{ quote: CheckoutQuote; plans: Map<string, AllocationTake[]> }> {
+  // ONE environment for the whole quote: the per-warehouse charges below all
+  // price the same route against the same live catalogue. The environment
+  // lookup (global prisma) and the variant read are independent, so they run
+  // together — this also overlaps them with the caller's transaction work.
   const variantIds = [...new Set(input.lines.map((l) => l.variantId))];
-  const variants = await db.productVariant.findMany({
-    where: { id: { in: variantIds } },
-    select: {
-      id: true,
-      price: true,
-      specialPrice: true,
-      product: {
-        select: { vendorId: true, warranty: { select: PACKAGE_WEIGHT_SELECT }, vendor: { select: { storeName: true } } },
+  const [activeEnv, variants] = await Promise.all([
+    getActiveEnvironment(),
+    db.productVariant.findMany({
+      where: { id: { in: variantIds } },
+      select: {
+        id: true,
+        price: true,
+        specialPrice: true,
+        product: {
+          select: { id: true, vendorId: true, warranty: { select: PACKAGE_WEIGHT_SELECT }, vendor: { select: { storeName: true } } },
+        },
       },
-    },
-  });
+    }),
+  ]);
+  const environment = activeEnv.environment;
   const variantById = new Map<string, any>(variants.map((v: any) => [v.id, v]));
 
   const lines = [...input.lines].sort((a, b) => a.cartItemId.localeCompare(b.cartItemId));
@@ -736,71 +852,111 @@ export async function buildCheckoutQuote(
   });
 
   const plans = new Map<string, AllocationTake[]>();
-  const vendors: CheckoutQuoteVendor[] = [];
+  const vendorIds = [...new Set(quoteLines.map((q) => q.line.vendorId))].sort();
+  // Vendors are independent: stock plans are keyed by cartItemId (unique per
+  // line) and each vendor's courier quotes are read-only live HTTP calls, so
+  // vendors are quoted concurrently. Results are reassembled in vendorIds
+  // (sorted) order below — identical output to the previous serial loop.
+  const vendorResults = await Promise.all(
+    vendorIds.map(async (vendorId) => {
+      const mine = quoteLines.filter((q) => q.line.vendorId === vendorId);
+      const vendorSubtotal = mine.reduce((s, q) => s.plus(q.total), new Decimal(0));
+      const vendorName = mine[0].variant.product.vendor?.storeName?.trim() || "Seller";
+      const perWhLines = new Map<string, { unitWeightKg: number; quantity: number }[]>();
+      const perWhItems = new Map<string, Map<string, number>>();
+      let error: string | undefined;
+      for (const q of mine) {
+        const rows = await findAllocatableStockRows(db, q.line.variantId, vendorId);
+        const plan = planAllocation(rows, q.line.quantity);
+        if (!plan.sufficient) {
+          error = insufficientStockMessage(q.line.variantId, plan.totalSellable, q.line.quantity);
+          break;
+        }
+        plans.set(q.line.cartItemId, plan.takes);
+        const unitWeightKg = packageWeightKg(q.variant.product.warranty, `checkout variant ${q.line.variantId}`);
+        for (const t of plan.takes) {
+          perWhLines.set(t.warehouseId, [...(perWhLines.get(t.warehouseId) ?? []), { unitWeightKg, quantity: t.take }]);
+          const items = perWhItems.get(t.warehouseId) ?? new Map<string, number>();
+          items.set(q.line.cartItemId, (items.get(q.line.cartItemId) ?? 0) + t.take);
+          perWhItems.set(t.warehouseId, items);
+        }
+      }
+      let shipping = new Decimal(0);
+      let shipments: CheckoutQuoteShipment[] = [];
+      if (!error) {
+        try {
+          const quoted = await quoteWarehouseShipments(db, vendorId, perWhLines, input.userLocationId, environment);
+          shipping = quoted.total;
+          shipments = quoted.shipments
+            .map((s) => ({
+              warehouseId: s.warehouseId,
+              warehouseName: s.warehouseName,
+              locationName: s.locationName,
+              weightKg: s.weightKg,
+              charge: s.charge.toNumber(),
+              courierProviderId: s.courierProviderId,
+              courierProvider: s.courierName,
+              items: [...(perWhItems.get(s.warehouseId) ?? new Map()).entries()]
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([cartItemId, quantity]) => ({ cartItemId, quantity })),
+            }))
+            .sort((a, b) => a.warehouseId.localeCompare(b.warehouseId));
+        } catch (err: any) {
+          error = err?.message ?? "No courier available for this delivery route";
+        }
+      }
+      return {
+        vendor: {
+          vendorId,
+          vendorName,
+          subtotal: vendorSubtotal.toNumber(),
+          shippingCost: shipping.toNumber(),
+          shipments,
+          ...(error ? { error } : {}),
+        } as CheckoutQuoteVendor,
+        vendorSubtotal,
+        shipping,
+      };
+    }),
+  );
   let subtotal = new Decimal(0);
   let shippingTotal = new Decimal(0);
-  const vendorIds = [...new Set(quoteLines.map((q) => q.line.vendorId))].sort();
-  for (const vendorId of vendorIds) {
-    const mine = quoteLines.filter((q) => q.line.vendorId === vendorId);
-    const vendorSubtotal = mine.reduce((s, q) => s.plus(q.total), new Decimal(0));
-    subtotal = subtotal.plus(vendorSubtotal);
-    const vendorName = mine[0].variant.product.vendor?.storeName?.trim() || "Seller";
-    const perWhLines = new Map<string, { unitWeightKg: number; quantity: number }[]>();
-    const perWhItems = new Map<string, Map<string, number>>();
-    let error: string | undefined;
-    for (const q of mine) {
-      const rows = await findAllocatableStockRows(db, q.line.variantId, vendorId);
-      const plan = planAllocation(rows, q.line.quantity);
-      if (!plan.sufficient) {
-        error = insufficientStockMessage(q.line.variantId, plan.totalSellable, q.line.quantity);
-        break;
-      }
-      plans.set(q.line.cartItemId, plan.takes);
-      const unitWeightKg = packageWeightKg(q.variant.product.warranty, `checkout variant ${q.line.variantId}`);
-      for (const t of plan.takes) {
-        perWhLines.set(t.warehouseId, [...(perWhLines.get(t.warehouseId) ?? []), { unitWeightKg, quantity: t.take }]);
-        const items = perWhItems.get(t.warehouseId) ?? new Map<string, number>();
-        items.set(q.line.cartItemId, (items.get(q.line.cartItemId) ?? 0) + t.take);
-        perWhItems.set(t.warehouseId, items);
-      }
+  const vendors: CheckoutQuoteVendor[] = vendorResults.map((r) => {
+    subtotal = subtotal.plus(r.vendorSubtotal);
+    shippingTotal = shippingTotal.plus(r.shipping);
+    return r.vendor;
+  });
+
+  // Voucher: validated inside the quote so preview and placement always agree.
+  // Mirrors customerOfferService.applyVoucherCode's rules (active APPROVED
+  // voucher, validity window, usage limits, min order, applicable items,
+  // PERCENTAGE/FIXED_AMOUNT discount) — an invalid code yields voucherError
+  // and zero discount rather than failing the whole quote.
+  let voucherDiscount = new Decimal(0);
+  let voucherError: string | undefined;
+  const voucherCode = typeof input.voucherCode === "string" && input.voucherCode.trim() ? input.voucherCode.trim() : null;
+  if (voucherCode) {
+    try {
+      voucherDiscount = await resolveVoucherDiscount(db, {
+        userId: input.userId ?? null,
+        code: voucherCode,
+        items: quoteLines.map((q) => ({
+          productId: q.variant.product.id,
+          quantity: q.line.quantity,
+          price: q.line.price,
+          vendorId: q.line.vendorId,
+        })),
+        subtotal: subtotal.toNumber(),
+      });
+    } catch (err: any) {
+      voucherError = err?.message ?? "Invalid or expired voucher code";
     }
-    let shipping = new Decimal(0);
-    let shipments: CheckoutQuoteShipment[] = [];
-    if (!error) {
-      try {
-        const quoted = await quoteWarehouseShipments(db, vendorId, perWhLines, input.userLocationId);
-        shipping = quoted.total;
-        shipments = quoted.shipments
-          .map((s) => ({
-            warehouseId: s.warehouseId,
-            warehouseName: s.warehouseName,
-            locationName: s.locationName,
-            weightKg: s.weightKg,
-            charge: s.charge.toNumber(),
-            courierProviderId: s.courierProviderId,
-            courierProvider: s.courierName,
-            items: [...(perWhItems.get(s.warehouseId) ?? new Map()).entries()]
-              .sort(([a], [b]) => a.localeCompare(b))
-              .map(([cartItemId, quantity]) => ({ cartItemId, quantity })),
-          }))
-          .sort((a, b) => a.warehouseId.localeCompare(b.warehouseId));
-      } catch (err: any) {
-        error = err?.message ?? "No courier available for this delivery route";
-      }
-    }
-    shippingTotal = shippingTotal.plus(shipping);
-    vendors.push({
-      vendorId,
-      vendorName,
-      subtotal: vendorSubtotal.toNumber(),
-      shippingCost: shipping.toNumber(),
-      shipments,
-      ...(error ? { error } : {}),
-    });
   }
 
-  const grandTotal = subtotal.plus(shippingTotal);
+  const grandTotal = subtotal.plus(shippingTotal).plus(CHECKOUT_PLATFORM_FEE).minus(voucherDiscount).toDecimalPlaces(2);
   const canonical = JSON.stringify({
+    // A quote reviewed in one environment cannot be placed in another.
+    e: environment,
     a: input.userAddressId,
     l: quoteLines.map(({ line, total }) => [line.cartItemId, line.variantId, line.quantity, fx(money(line.price)), fx(total)]),
     v: vendors.map((v) => [
@@ -809,16 +965,22 @@ export async function buildCheckoutQuote(
       fx(money(v.shippingCost)),
       v.shipments.map((s) => [s.warehouseId, fx(money(s.charge)), s.items.map((i) => [i.cartItemId, i.quantity])]),
     ]),
-    t: [fx(subtotal), fx(shippingTotal), fx(grandTotal)],
+    t: [fx(subtotal), fx(shippingTotal), fx(CHECKOUT_PLATFORM_FEE), fx(voucherDiscount), fx(grandTotal)],
+    vc: voucherCode ? [voucherCode, voucherError ?? null] : null,
   });
   const linesOut = quoteLines.map((q) => q.line);
   const quote: CheckoutQuote = {
     quoteHash: createHash("sha256").update(canonical).digest("hex"),
     userAddressId: input.userAddressId,
+    environment,
     lines: linesOut,
     vendors,
     subtotal: subtotal.toNumber(),
     shippingTotal: shippingTotal.toNumber(),
+    platformFee: CHECKOUT_PLATFORM_FEE.toNumber(),
+    voucherDiscount: voucherDiscount.toNumber(),
+    voucherCode,
+    ...(voucherError ? { voucherError } : {}),
     grandTotal: grandTotal.toNumber(),
     complete: vendors.every((v) => !v.error),
     priceChanges: linesOut.filter((l) => l.changedSinceAdded),
@@ -874,32 +1036,44 @@ export class OrderService {
     userId: string,
     userAddressId: string,
     paymentMethod: PaymentMethod,
-    review: { quoteHash?: string; acknowledgePriceChanges?: boolean } = {},
+    review: { quoteHash?: string; acknowledgePriceChanges?: boolean; voucherCode?: string } = {},
   ) {
     // Phase 2 (H-3): an order is only ever placed for the quote the customer
     // reviewed (POST /cart/delivery-fees → quoteHash).
     if (typeof review.quoteHash !== "string" || review.quoteHash.length === 0) {
       throw new QuoteRequiredError();
     }
-    const cart = await prisma.carts.findFirst({
-      where: { userId },
-      include: {
-        cart_items: {
-          where: { isSelected: true },
-          include: {
-            product_variants: { include: { product: { select: { vendorId: true } } } },
-          },
-        },
-      },
-    });
-
-    if (!cart) throw new Error("Cart not found");
-    if (!cart.cart_items.length) throw new Error("No selected items in cart");
-
-    const address = await prisma.userAddress.findFirst({
+    // Cart, address and user are independent reads — fetch them together.
+    // The fraud lookup only needs the address phone, so it starts as soon as
+    // the address resolves and its HTTP call overlaps the remaining reads.
+    const addressPromise = prisma.userAddress.findFirst({
       where: { id: userAddressId, userId },
       include: { locations: { select: { name: true } } },
     });
+    const fraudPromise = addressPromise.then((a) =>
+      a ? fraudCheckerService.checkPhone(a.phone).catch(() => null) : null,
+    );
+    const [cart, address, user] = await Promise.all([
+      prisma.carts.findFirst({
+        where: { userId },
+        include: {
+          cart_items: {
+            where: { isSelected: true },
+            include: {
+              product_variants: { include: { product: { select: { vendorId: true } } } },
+            },
+          },
+        },
+      }),
+      addressPromise,
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: { isVerified: true, createdAt: true },
+      }),
+    ]);
+
+    if (!cart) throw new Error("Cart not found");
+    if (!cart.cart_items.length) throw new Error("No selected items in cart");
     if (!address) throw new Error("Shipping address not found");
 
     const cartItems = cart.cart_items;
@@ -912,14 +1086,10 @@ export class OrderService {
     );
 
     // === Risk scoring — MUST run before the transaction starts. ===
-const user = await prisma.user.findUnique({
-  where: { id: userId },
-  select: { isVerified: true, createdAt: true },
-});
-if (!user) throw new Error("User not found");
+    if (!user) throw new Error("User not found");
 
-// NEW: fraud-checker phone lookup (never blocks placeOrder if it fails/unavailable)
-const fraudResult = await fraudCheckerService.checkPhone(address.phone).catch(() => null);
+    // NEW: fraud-checker phone lookup (never blocks placeOrder if it fails/unavailable)
+    const fraudResult = await fraudPromise;
 
 const riskScore = OrderService.calculateRiskScore(user, riskSubtotal, address, fraudResult);
 const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
@@ -995,8 +1165,11 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
       const { quote, plans } = await buildCheckoutQuote(tx, {
         userAddressId,
         userLocationId: address.locationId,
+        userId,
+        voucherCode: review.voucherCode ?? null,
         lines: cartItems.map((l) => ({ cartItemId: l.id, variantId: l.variantId, quantity: l.quantity, cartPrice: l.price })),
       });
+      if (quote.voucherError) throw new Error(quote.voucherError);
       if (quote.quoteHash !== review.quoteHash) {
         throw new CheckoutChangedError("QUOTE_CHANGED", quote);
       }
@@ -1040,13 +1213,18 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
           status: autoConfirmCod ? OrderStatus.CONFIRMED : OrderStatus.PENDING,
           paymentStatus: PaymentStatus.PENDING,
           paymentmethod: paymentMethod,
+          // 30-minute online payment window, stamped once at creation —
+          // never reset by Pay Now or a new gateway session. COD orders
+          // carry no deadline.
+          paymentDeadlineAt:
+            paymentMethod === PaymentMethod.COD ? null : new Date(orderCreatedAt.getTime() + PAYMENT_WINDOW_MS),
           fulfillmentStatus: FulfillmentStatus.UNFULFILLED,
           // Phase 2 (H-3): the confirmed quote's amounts.
           totalAmount: money(quote.grandTotal),
           subtotal: money(quote.subtotal),
           shippingCost: money(quote.shippingTotal),
           tax: new Decimal(0),
-          discountAmount: new Decimal(0),
+          discountAmount: money(quote.voucherDiscount),
           confirmedAt: autoConfirmCod ? new Date() : null,
           riskScore: new Decimal(riskScore),
           codVerificationStatus: autoConfirmCod ? "PENDING" : null,
@@ -1110,6 +1288,10 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
         select: orderDetailSelect,
       });
 
+      // Remember the environment this order was quoted and placed under, in the
+      // same transaction. No-op until the additive `environment` column exists.
+      await setOrderEnvironment(tx, newOrder.id, quote.environment);
+
       // Reserve (not deduct) stock exactly as the confirmed quote planned it
       // (same planAllocation rule, computed in this same transaction), so the
       // delivery charges already on the order match the warehouses reserved.
@@ -1161,41 +1343,43 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
 
     // === After transaction commits ===
     if (autoConfirmCod) {
-      // Notify the customer their order is confirmed.
-      await prisma.notification.create({
-        data: {
-          type: "ORDER",
-          title: "Order Confirmed",
-          message: `Your order ${order.orderNumber} has been confirmed.`,
-          targetType: "USER",
-          targetId: userId,
-          orderId: order.id,
-          actionUrl: `/orders/${order.id}`,
-        },
-      });
-
-      // Notify each vendor that a new CONFIRMED order needs processing.
-      for (const vo of order.vendorOrders) {
-        await prisma.notification.create({
+      // Customer + per-vendor notifications and the COD verification queue
+      // are independent — run them together instead of one round-trip each.
+      await Promise.all([
+        // Notify the customer their order is confirmed.
+        prisma.notification.create({
           data: {
             type: "ORDER",
-            title: "New Order Confirmed",
-            message: `A new order has been confirmed and is ready for processing.`,
-            // Vendor recipient — the previous EMPLOYEE target carried a vendor
-            // id, so the alert never reached the store. Vendor notifications
-            // key on the vendor id (same as payouts/subscriptions).
-            targetType: "VENDOR",
-            targetId: vo.vendor.id,
+            title: "Order Confirmed",
+            message: `Your order ${order.orderNumber} has been confirmed.`,
+            targetType: "USER",
+            targetId: userId,
             orderId: order.id,
+            actionUrl: `/orders/${order.id}`,
           },
-        });
-      }
-
-      // Fire-and-forget: IVR/SMS verification (non-blocking).
-      // If customer responds "NO" or times out, a separate cron job
-      // reads codVerificationStatus and auto-cancels via
-      // AdminOrderService.cancelOrder().
-      await OrderService.queueCodVerification(order.id, address.phone);
+        }),
+        // Notify each vendor that a new CONFIRMED order needs processing.
+        // Vendor recipient — the previous EMPLOYEE target carried a vendor
+        // id, so the alert never reached the store. Vendor notifications
+        // key on the vendor id (same as payouts/subscriptions).
+        ...order.vendorOrders.map((vo) =>
+          prisma.notification.create({
+            data: {
+              type: "ORDER",
+              title: "New Order Confirmed",
+              message: `A new order has been confirmed and is ready for processing.`,
+              targetType: "VENDOR",
+              targetId: vo.vendor.id,
+              orderId: order.id,
+            },
+          }),
+        ),
+        // Fire-and-forget: IVR/SMS verification (non-blocking).
+        // If customer responds "NO" or times out, a separate cron job
+        // reads codVerificationStatus and auto-cancels via
+        // AdminOrderService.cancelOrder().
+        OrderService.queueCodVerification(order.id, address.phone),
+      ]);
     }
     // ====================================
 
@@ -1231,6 +1415,7 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
       status: order.status,
       paymentStatus: order.paymentStatus,
       paymentmethod: order.paymentmethod,
+      paymentDeadlineAt: order.paymentDeadlineAt,
       vendorOrders: order.vendorOrders.map((vo: any) => ({
         status: vo.status,
         courierOrders: courierRows.filter((c: any) => c.vendorOrderId === vo.id),
@@ -1363,6 +1548,11 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
     if (order.paymentmethod === PaymentMethod.COD) {
       throw new Error("COD orders cannot use Pay Now — pay the courier on delivery");
     }
+    // Expired payment window: refuse BEFORE re-reserving stock — an expired
+    // order must not become payable just because its reservation was released.
+    if (order.paymentDeadlineAt && new Date(order.paymentDeadlineAt).getTime() <= Date.now()) {
+      throw new Error("PAYMENT_EXPIRED: the payment window for this order has expired");
+    }
 
     // 1C-20: the whole recovery runs inside ONE Serializable transaction.
     // The old check-then-act flow ("double-click safe" comment notwithstanding)
@@ -1385,6 +1575,11 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
           throw new Error(
             `Order is not PAYMENT_PENDING (status=${current.status}, payment=${current.paymentStatus})`,
           );
+        }
+        // Same window check inside the transaction: the deadline may have
+        // passed while this call was in flight.
+        if (current.paymentDeadlineAt && new Date(current.paymentDeadlineAt).getTime() <= Date.now()) {
+          throw new Error("PAYMENT_EXPIRED: the payment window for this order has expired");
         }
 
         // Re-reserve stock if a prior failure/TTL release emptied it (marker set

@@ -71,3 +71,20 @@ export function requireFeature(featureKey: string, opts: RequireFeatureOptions =
     }
   };
 }
+
+/**
+ * The same gate, but only for vendors and vendor staff (EMPLOYEE with a
+ * vendorId inherits its employer's plan — staff permissions never bypass it).
+ * Admin-side requests pass through untouched, so existing admin workflows
+ * keep working.
+ */
+export function requireFeatureForVendorSide(featureKey: string, opts: RequireFeatureOptions = {}, service: () => SubscriptionService = subscriptionService) {
+  const gate = requireFeature(featureKey, opts, service);
+  return (req: Request, res: Response, next: NextFunction) => {
+    const r = req as AuthRequest & { vendorScope?: string };
+    const vendorId = r.vendorScope ?? (r.user?.role === "VENDOR" || (r.user?.role === "EMPLOYEE" && r.user?.vendorId) ? r.user.vendorId : null);
+    if (!vendorId) return next();
+    r.vendorScope = vendorId; // staff inherit their employer's plan, never their own grants
+    gate(req, res, next);
+  };
+}

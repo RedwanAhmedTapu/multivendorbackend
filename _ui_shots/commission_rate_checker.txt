@@ -1,0 +1,101 @@
+URL: http://localhost:3000/admin-dashboard/commission?tab=checker
+
+FinixMart
+ADMIN DASHBOARD
+Dashboard
+Account Security
+Vendors
+All Vendors
+Vendor Payouts
+Commission
+Performance
+Customers
+All Customers
+Customer Reviews
+Live Chat
+Employees
+My HR
+Orders
+All Orders
+Review Queue
+Payment Reconciliation
+Refunds
+Accounting
+Categories
+Categories
+Bulk Categories
+Add Brand
+Brand Management
+Products
+All Products
+Product Recommendations
+Locations
+Courier & Shipping
+Providers
+Credentials
+Location Sync
+Mapping
+Pickup Stores
+Offers & Coupons
+All Offers
+Add Offer
+Promotions & Programmes
+Email & SMS Campaigns
+Advertisements
+Subscriptions & Memberships
+Plans & Subscriptions
+Agents
+Settings
+Themes & Layouts
+Product Card Design
+Global Color Palette
+Content
+Banners
+Campaign
+Blogs
+FAQ
+RA
+Redwan Ahmed
+01951959919
+ADMIN
+Session Active
+Logout
+FinixMart
+/
+Admin
+/
+Settings
+/
+Commission
+Back to Settings
+Commission
+
+Platform rates in percent — global, per vendor and badge-wise. Every change is appended to history.
+
+Overview
+Global
+Vendor Specific
+Badge Wise
+Rate Checker
+By vendor
+By badge
+All rules
+Vendor + category
+Vendor-wide
+Badge (special)
+Badge
+Category
+Global default
+All changes
+Lower
+Higher
+Same
+Only categories that differ
+Rows
+25
+50
+100
+
+Pick a vendor to check its rates
+
+Search and select a vendor above to compare standard rates against what this vendor pays across every leaf category.

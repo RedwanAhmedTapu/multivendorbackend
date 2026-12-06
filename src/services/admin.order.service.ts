@@ -17,7 +17,7 @@ import {
   resolveCommissionRateDecimal,
   type CommissionSource,
 } from "../modules/commission/commission-rate.service.ts";
-import { postDeliveryVoucherForVendorOrder, reverseEvent0aForOrder } from "./order-accounting.service.ts";
+import { postDeliveryVoucherForVendorOrder, reverseEvent0aForOrder, previewReturnSettlement } from "./order-accounting.service.ts";
 import { accrueAgentCommissionForDeliverySafe } from "../modules/agent/services/agent-commission.service.ts";
 import { runStockMutation } from "../modules/shared/stock-mutations.ts";
 import { lockRefundableBalance, REFUND_EPSILON } from "./refund-balance.ts";
@@ -1862,6 +1862,42 @@ export const AdminOrderService = {
           approvedAt: new Date(),
         },
       });
+      // Refund↔goods binding (fix: refund amount must match returned goods):
+      // a non-goodwill refund reverses commission/VAT/vendor-payable through
+      // the return voucher, so its amount MUST equal the settlement of the
+      // unconsumed CONFIRMED returns it consumes. The returns are CLAIMED
+      // here (refundId set) inside the same payment-locked transaction, so a
+      // second refund against the same return is rejected before any money
+      // moves. Goodwill refunds never touch returns or vendor books.
+      if (!isGoodwill) {
+        const unconsumed = await tx.vendorReturn.findMany({
+          where: {
+            status: "CONFIRMED",
+            refundId: null,
+            vendorOrder: { orderId: refund.orderId },
+          },
+          select: { id: true },
+        });
+        if (unconsumed.length === 0) {
+          throw new Error(
+            "Non-goodwill refunds require an unconsumed confirmed return. Use isGoodwill=true for refunds not tied to returned goods.",
+          );
+        }
+        let settlement = new Decimal(0);
+        for (const r of unconsumed) {
+          settlement = settlement.plus((await previewReturnSettlement(r.id, tx)).settlement);
+        }
+        if (amountDecimal.minus(settlement).abs().greaterThan(REFUND_EPSILON)) {
+          throw new Error(
+            `Refund amount must equal the returned-goods settlement (${settlement.toFixed(2)}), got ${amountDecimal.toFixed(2)}. Use isGoodwill=true for a non-return refund.`,
+          );
+        }
+        const returnClaim = await tx.vendorReturn.updateMany({
+          where: { id: { in: unconsumed.map((r) => r.id) }, refundId: null },
+          data: { refundId },
+        });
+        if (returnClaim.count !== unconsumed.length) throw new RefundStateConflictError();
+      }
       await tx.auditLog.create({
         data: {
           action: "APPROVE",
@@ -1879,6 +1915,59 @@ export const AdminOrderService = {
     } else {
       await paymentService.processApprovedRefund(refundId);
     }
+
+    return this._afterRefundExecution(refund, adminId, amount);
+  },
+
+  /**
+   * Resume a refund stuck in APPROVED (execution threw) or PROCESSING
+   * (gateway outcome unknown / crash). Every execution step is idempotent:
+   * COD refunds re-run safely; ONLINE refunds resume only when no gateway
+   * refund reference exists yet — once sslRefundRefId is recorded the
+   * gateway is never called again (see paymentService.processApprovedRefund).
+   */
+  async resumeRefund(refundId: string, adminId: string, isGoodwill = false) {
+    const refund = await prisma.refund.findUnique({
+      where: { id: refundId },
+      include: {
+        detail: true,
+        order: { select: { id: true, orderNumber: true, userId: true, status: true } },
+      },
+    });
+    if (!refund || !refund.detail) throw new Error("Refund record not found");
+    const st = refund.detail.status;
+    // APPROVED = execution never ran/failed before finalize; PROCESSING =
+    // gateway outcome or crash mid-flight — processApprovedRefund reconciles
+    // (COD re-runs idempotently; ONLINE never re-calls the gateway once a
+    // refund reference exists, and reconciles by refund_trans_id first).
+    const resumable = st === "APPROVED" || st === "PROCESSING";
+    if (!resumable) {
+      throw new Error(`Refund is not resumable (RefundRecord status: ${st}).`);
+    }
+    await prisma.auditLog.create({
+      data: {
+        action: "RESUME",
+        entity: "Refund",
+        entityId: refundId,
+        newData: { isGoodwill, resumedBy: adminId },
+        userId: adminId,
+      },
+    });
+    if (isGoodwill) {
+      await paymentService.completeGoodwillRefund(refundId);
+    } else {
+      await paymentService.processApprovedRefund(refundId);
+    }
+    return this._afterRefundExecution(refund as any, adminId, Number(refund.amount));
+  },
+
+  /** Shared post-execution tail: order paymentStatus, customer notification,
+   *  enriched terminal response. */
+  async _afterRefundExecution(
+    refund: { id: string; orderId: string; amount: unknown; order: { orderNumber: string | null; userId: string | null; status: OrderStatus } & Record<string, unknown>; detail: { originalAmount?: unknown } | null },
+    adminId: string,
+    amount: number,
+  ) {
 
     // PHASE 2 BATCH 1C-5D: reflect final refund state on the Order itself.
     // Full-vs-partial is CUMULATIVE across every consuming refund (H1 status
@@ -1903,7 +1992,7 @@ export const AdminOrderService = {
       });
       const isFullRefund =
         Number(consumedAgg._sum.amount ?? 0) + 0.005 >=
-        Number(refund.detail.originalAmount);
+        Number(refund.detail?.originalAmount ?? 0);
       await tx.order.update({
         where: { id: refund.orderId },
         data: {
@@ -1935,7 +2024,7 @@ export const AdminOrderService = {
     // error semantics. Read-after-commit of the fresh rows; refundRecordStatus
     // is null when no RefundRecord exists (never fabricated).
     const fresh = await prisma.refund.findUnique({
-      where: { id: refundId },
+      where: { id: refund.id },
       select: {
         id: true,
         orderId: true,
@@ -1946,7 +2035,7 @@ export const AdminOrderService = {
     });
     return {
       success: true,
-      refundId: fresh?.id ?? refundId,
+      refundId: fresh?.id ?? refund.id,
       orderId: fresh?.orderId ?? refund.orderId,
       paymentStatus: fresh?.order?.paymentStatus ?? null,
       refundStatus: fresh?.status ?? null,

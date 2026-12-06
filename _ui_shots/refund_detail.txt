@@ -1,0 +1,131 @@
+URL: http://localhost:3000/admin-dashboard/refunds
+
+FinixMart
+ADMIN DASHBOARD
+Dashboard
+Account Security
+Vendors
+All Vendors
+Vendor Payouts
+Commission
+Performance
+Customers
+All Customers
+Customer Reviews
+Live Chat
+Employees
+My HR
+Orders
+All Orders
+Review Queue
+Payment Reconciliation
+Refunds
+Accounting
+Categories
+Categories
+Bulk Categories
+Add Brand
+Brand Management
+Products
+All Products
+Product Recommendations
+Locations
+Courier & Shipping
+Providers
+Credentials
+Location Sync
+Mapping
+Pickup Stores
+Offers & Coupons
+All Offers
+Add Offer
+Promotions & Programmes
+Email & SMS Campaigns
+Advertisements
+Subscriptions & Memberships
+Plans & Subscriptions
+Agents
+Settings
+Themes & Layouts
+Product Card Design
+Global Color Palette
+Content
+Banners
+Campaign
+Blogs
+FAQ
+RA
+Redwan Ahmed
+01951959919
+ADMIN
+Session Active
+Logout
+Refunds
+
+Refund requests, gateway state and refundable balance
+
+7 refunds total
+
+Status
+All statuses
+Order ID
+Refund ID
+Apply
+Reset
+REFUND	ORDER	AMOUNT	STATUS	PAYMENT	REQUESTED	PROCESSED
+…o0kojccer8j0	…o0p0dxgfk1gy	৳25.00	Pending	Partially Refunded	Dec 6, 2026, 10:47 AM	—
+…o0c09jc6d0m3	…o0p0dxgfk1gy	৳100.00	Refunded	Partially Refunded	Dec 6, 2026, 10:41 AM	Dec 6, 2026, 10:41 AM
+…o0fke1i7lnnj	…o0fk3g2yhf4c	৳1,125.00	Refunded	Paid	Dec 6, 2026, 9:42 AM	Dec 6, 2026, 9:51 AM
+…o0b0erzw1ygy	…o0b0d5golulq	৳1,125.00	Refunded	Refunded	Dec 6, 2026, 2:02 AM	Dec 6, 2026, 2:02 AM
+…o0p0hss7nmhf	…o0p0dxgfk1gy	৳1,000.00	Refunded	Partially Refunded	Dec 5, 2026, 11:54 PM	Dec 5, 2026, 11:54 PM
+…o0p0mbpmcky5	…o0p0dxgfk1gy	৳1,000.00	Approved	Partially Refunded	Dec 5, 2026, 11:47 PM	—
+…o0p05j7bofof	…o0p0f2huqyro	৳103,767.00	Refunded	Refunded	Dec 5, 2026, 11:38 PM	Dec 5, 2026, 11:38 PM
+
+Page 1 of 1 · 7 refunds
+
+Previous
+Next
+Refund detail
+
+Refund …0001o0kojccer8j0
+
+REFUND
+Pending
+Refund ID
+cmxbd1l8o0001o0kojccer8j0
+Order ID
+cmxap6rgu009bo0p0dxgfk1gy
+Amount
+৳25.00
+Type
+PARTIAL_REFUND
+Requested
+Dec 6, 2026, 10:47 AM
+Reason
+[TEST] non-goodwill no return
+GATEWAY STATE
+Pending
+Record status
+PENDING
+REFUNDABLE SUMMARY
+Payment amount
+৳2,125.00
+Consumed refunds
+৳2,125.00
+Remaining refundable
+৳0.00
+Payment status
+Partially Refunded
+Order payment status
+Partially Refunded
+Payment ID
+cmxapg9u20001o04cjvn61lt2
+ASSOCIATED VENDOR RETURNS (0)
+
+No physical returns are linked to this refund.
+
+0001o0kojccer8j0
+
+Reject
+Approve refund
+Close

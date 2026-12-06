@@ -297,6 +297,11 @@ export function usagePeriodKey(def: Pick<LimitDef, "period"> | undefined, now: D
 
 // ─── periods ────────────────────────────────────────────────────────────────
 
+/** Whole days, counted as fixed 24h spans (trial/extension days). */
+export function addDays(from: Date, days: number): Date {
+  return new Date(from.getTime() + days * DAY);
+}
+
 /** Calendar months, clamped to the target month's last day (Jan 31 + 1 → Feb 28/29). */
 export function addMonths(from: Date, months: number): Date {
   const d = new Date(from.getTime());
@@ -339,20 +344,56 @@ export const SUBS_SETTING_KEYS = {
   reminderDays: "subs.reminderDays",
   changeStartsFrom: "subs.changeStartsFrom",
   enforcement: "subs.enforcement", // "enforce" | "monitor" — global kill switch over per-feature `enforced`
+  trialEnabled: "subs.trialEnabled",
+  trialPackageId: "subs.trialPackageId",
+  trialDays: "subs.trialDays",
+  trialStart: "subs.trialStart", // "REGISTRATION" | "APPROVAL"
 } as const;
+
+export type TrialStart = "REGISTRATION" | "APPROVAL";
 
 export interface SubsSettings {
   graceDays: number;
   reminderDays: number;
   changeStartsFrom: ChangeStartsFrom;
   enforcement: "enforce" | "monitor";
+  /** Automatic free trial for newly approved vendors (never granted twice). */
+  trialEnabled: boolean;
+  /** Plan the trial grants access under; null = trial switched off for lack of a plan. */
+  trialPackageId: string | null;
+  trialDays: number;
+  /** When the trial period starts counting. REGISTRATION is recorded but granted on approval too. */
+  trialStart: TrialStart;
 }
 
-export const DEFAULT_SUBS_SETTINGS: SubsSettings = { graceDays: 3, reminderDays: 7, changeStartsFrom: "NOW", enforcement: "enforce" };
+export const DEFAULT_SUBS_SETTINGS: SubsSettings = {
+  graceDays: 3,
+  reminderDays: 7,
+  changeStartsFrom: "NOW",
+  enforcement: "enforce",
+  trialEnabled: false,
+  trialPackageId: null,
+  trialDays: 14,
+  trialStart: "APPROVAL",
+};
 
 const intIn = (v: unknown, lo: number, hi: number): number | null => {
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN;
   return Number.isInteger(n) && n >= lo && n <= hi ? n : null;
+};
+const boolIn = (v: unknown): boolean | null => {
+  if (typeof v === "boolean") return v;
+  if (typeof v === "string") {
+    const s = v.trim().toLowerCase();
+    if (s === "true" || s === "1") return true;
+    if (s === "false" || s === "0" || s === "") return false;
+  }
+  return null;
+};
+const idIn = (v: unknown, max = 64): string | null => {
+  if (typeof v !== "string") return null;
+  const s = v.trim();
+  return s === "" ? null : s.length <= max ? s : null;
 };
 
 export function parseSubsSettings(raw: Partial<Record<keyof SubsSettings, string | undefined>>): SubsSettings {
@@ -361,9 +402,17 @@ export function parseSubsSettings(raw: Partial<Record<keyof SubsSettings, string
     reminderDays: intIn(raw.reminderDays, 0, 60) ?? DEFAULT_SUBS_SETTINGS.reminderDays,
     changeStartsFrom: raw.changeStartsFrom === "CURRENT_END" ? "CURRENT_END" : "NOW",
     enforcement: raw.enforcement === "monitor" ? "monitor" : "enforce",
+    trialEnabled: boolIn(raw.trialEnabled) ?? DEFAULT_SUBS_SETTINGS.trialEnabled,
+    trialPackageId: idIn(raw.trialPackageId),
+    trialDays: intIn(raw.trialDays, 1, 365) ?? DEFAULT_SUBS_SETTINGS.trialDays,
+    trialStart: raw.trialStart === "REGISTRATION" ? "REGISTRATION" : "APPROVAL",
   };
 }
 
+/**
+ * Settings are validated strictly, but fields an older client does not send
+ * keep their default instead of failing the save (API contract preserved).
+ */
 export function validateSubsSettings(input: unknown): { ok: true; value: SubsSettings } | { ok: false; message: string } {
   const i = (input ?? {}) as Record<string, unknown>;
   const graceDays = intIn(i.graceDays, 0, 60);
@@ -372,5 +421,21 @@ export function validateSubsSettings(input: unknown): { ok: true; value: SubsSet
   if (reminderDays === null) return { ok: false, message: "Reminder days must be a whole number from 0 to 60" };
   if (i.changeStartsFrom !== "NOW" && i.changeStartsFrom !== "CURRENT_END") return { ok: false, message: "Plan change timing must be NOW or CURRENT_END" };
   if (i.enforcement !== "enforce" && i.enforcement !== "monitor") return { ok: false, message: "Enforcement must be enforce or monitor" };
-  return { ok: true, value: { graceDays, reminderDays, changeStartsFrom: i.changeStartsFrom, enforcement: i.enforcement } };
+
+  const absent = (v: unknown) => v === undefined || v === null;
+  const trialEnabled = absent(i.trialEnabled) ? DEFAULT_SUBS_SETTINGS.trialEnabled : boolIn(i.trialEnabled);
+  if (trialEnabled === null) return { ok: false, message: "Trial enabled must be true or false" };
+  const trialDays = absent(i.trialDays) ? DEFAULT_SUBS_SETTINGS.trialDays : intIn(i.trialDays, 1, 365);
+  if (trialDays === null) return { ok: false, message: "Trial days must be a whole number from 1 to 365" };
+  const trialStart: TrialStart = i.trialStart === undefined ? DEFAULT_SUBS_SETTINGS.trialStart : i.trialStart === "REGISTRATION" ? "REGISTRATION" : i.trialStart === "APPROVAL" ? "APPROVAL" : ("" as TrialStart);
+  if (!trialStart) return { ok: false, message: "Trial start must be REGISTRATION or APPROVAL" };
+  const trialPackageId = absent(i.trialPackageId) ? null : idIn(i.trialPackageId);
+  if (!absent(i.trialPackageId) && String(i.trialPackageId).trim() !== "" && trialPackageId === null) {
+    return { ok: false, message: "Trial package id is invalid" };
+  }
+  if (trialEnabled && !trialPackageId) return { ok: false, message: "Choose the plan an automatic trial grants before turning trials on" };
+  return {
+    ok: true,
+    value: { graceDays, reminderDays, changeStartsFrom: i.changeStartsFrom as ChangeStartsFrom, enforcement: i.enforcement, trialEnabled, trialPackageId, trialDays, trialStart },
+  };
 }

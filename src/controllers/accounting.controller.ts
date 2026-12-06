@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { AccountingService } from '../services/accounting.services.ts';
 import { Decimal } from '@prisma/client/runtime/library';
+import { prisma } from '../config/prisma.ts';
 
 const accountingService = new AccountingService();
 
@@ -11,7 +12,7 @@ export class AccountingController {
 
   async seedPlatformCOA(req: Request, res: Response) {
     try {
-      const userId = (req as any).user?.id || (req as any).user?.userId;
+      const userId = (req as any).user?.rawId || (req as any).user?.id || (req as any).user?.userId;
 
       const created = await accountingService.seedPlatformCOA(userId);
 
@@ -31,7 +32,7 @@ export class AccountingController {
   async seedVendorCOA(req: Request, res: Response) {
     try {
       const { vendorId } = req.params;
-      const userId = (req as any).user?.id || (req as any).user?.userId;
+      const userId = (req as any).user?.rawId || (req as any).user?.id || (req as any).user?.userId;
 
       const created = await accountingService.seedVendorCOA(vendorId, userId);
 
@@ -54,7 +55,7 @@ export class AccountingController {
 
   async createChartOfAccount(req: Request, res: Response) {
     try {
-      const userId = (req as any).user?.id || (req as any).user?.userId;
+      const userId = (req as any).user?.rawId || (req as any).user?.id || (req as any).user?.userId;
 
       const data = {
         ...req.body,
@@ -79,7 +80,7 @@ export class AccountingController {
   async updateChartOfAccount(req: Request, res: Response) {
     try {
       const { id } = req.params;
-      const userId = (req as any).user?.id || (req as any).user?.userId;
+      const userId = (req as any).user?.rawId || (req as any).user?.id || (req as any).user?.userId;
 
       const updated = await accountingService.updateChartOfAccount(id, req.body, userId);
 
@@ -99,7 +100,7 @@ export class AccountingController {
   async deleteChartOfAccount(req: Request, res: Response) {
     try {
       const { id } = req.params;
-      const userId = (req as any).user?.id || (req as any).user?.userId;
+      const userId = (req as any).user?.rawId || (req as any).user?.id || (req as any).user?.userId;
 
       const result = await accountingService.deleteChartOfAccount(id, userId);
 
@@ -188,11 +189,17 @@ export class AccountingController {
 
   async createVoucher(req: Request, res: Response) {
     try {
-      const userId = (req as any).user?.id || (req as any).user?.userId;
+      const userId = (req as any).user?.rawId || (req as any).user?.id || (req as any).user?.userId;
 
       const data = {
         ...req.body,
         createdBy: userId,
+        // Manual endpoint: isAuto/eventTrigger are system-only flags. Without
+        // this a client could spoof isAuto:true to bypass the closed-period
+        // guard (and the auto-voucher lock/cancel protections).
+        isAuto: false,
+        eventTrigger: undefined,
+        skipOpenPeriodCheck: undefined,
       };
 
       const voucher = await accountingService.createVoucher(data);
@@ -229,13 +236,15 @@ export class AccountingController {
       // S-6 (2026-11-07): vendor staff (EMPLOYEE with a vendorId) get the
       // identical restriction — previously only role VENDOR was checked, so
       // vendor employees could read any voucher by id.
+      // 11.6: "not yours" answers with the same 404 as "not found" so the
+      // response doesn't disclose that the id exists.
       const role = String((req as any).user?.role ?? '').toUpperCase();
       const user = (req as any).user;
       const isVendorSide = role === 'VENDOR' || (role === 'EMPLOYEE' && user?.vendorId);
       if (isVendorSide && voucher.vendorId !== user.vendorId) {
-        return res.status(403).json({
+        return res.status(404).json({
           success: false,
-          message: 'Access denied: You can only access your own data',
+          message: 'Voucher not found',
         });
       }
 
@@ -303,7 +312,7 @@ export class AccountingController {
   async postVoucher(req: Request, res: Response) {
     try {
       const { id } = req.params;
-      const userId = (req as any).user?.id || (req as any).user?.userId;
+      const userId = (req as any).user?.rawId || (req as any).user?.id || (req as any).user?.userId;
 
       const voucher = await accountingService.postVoucher(id, userId);
 
@@ -323,7 +332,7 @@ export class AccountingController {
   async lockVoucher(req: Request, res: Response) {
     try {
       const { id } = req.params;
-      const userId = (req as any).user?.id || (req as any).user?.userId;
+      const userId = (req as any).user?.rawId || (req as any).user?.id || (req as any).user?.userId;
 
       const voucher = await accountingService.lockVoucher(id, userId);
 
@@ -344,7 +353,7 @@ export class AccountingController {
     try {
       const { id } = req.params;
       const { reason } = req.body;
-      const userId = (req as any).user?.id || (req as any).user?.userId;
+      const userId = (req as any).user?.rawId || (req as any).user?.id || (req as any).user?.userId;
 
       if (!reason) {
         return res.status(400).json({
@@ -373,7 +382,7 @@ export class AccountingController {
       const { id } = req.params;
       const { reason } = req.body;
 
-      const userId = (req as any).user?.id || (req as any).user?.userId;
+      const userId = (req as any).user?.rawId || (req as any).user?.id || (req as any).user?.userId;
 
       if (!reason || reason.trim() === '') {
         throw new Error('Cancel reason is required');
@@ -407,7 +416,7 @@ export class AccountingController {
   async approveAndPostVoucher(req: Request, res: Response) {
     try {
       const { id } = req.params;
-      const userId = (req as any).user?.id || (req as any).user?.userId;
+      const userId = (req as any).user?.rawId || (req as any).user?.id || (req as any).user?.userId;
 
       const voucher = await accountingService.approveAndPostVoucher(id, userId);
 
@@ -428,7 +437,7 @@ export class AccountingController {
     try {
       const { id } = req.params;
       const { reason } = req.body;
-      const userId = (req as any).user?.id || (req as any).user?.userId;
+      const userId = (req as any).user?.rawId || (req as any).user?.id || (req as any).user?.userId;
 
       if (!reason || reason.trim() === '') {
         return res.status(400).json({
@@ -637,7 +646,7 @@ export class AccountingController {
 
   async createAccountingPeriod(req: Request, res: Response) {
     try {
-      const userId = (req as any).user?.id || (req as any).user?.userId;
+      const userId = (req as any).user?.rawId || (req as any).user?.id || (req as any).user?.userId;
 
       const data = {
         ...req.body,
@@ -664,7 +673,7 @@ export class AccountingController {
   async closeAccountingPeriod(req: Request, res: Response) {
     try {
       const { id } = req.params;
-      const userId = (req as any).user?.id || (req as any).user?.userId;
+      const userId = (req as any).user?.rawId || (req as any).user?.id || (req as any).user?.userId;
 
       const period = await accountingService.closeAccountingPeriod(id, userId);
 
@@ -774,6 +783,76 @@ export class AccountingController {
         success: false,
         message: error.message,
       });
+    }
+  }
+
+  // Branding for printed accounting documents. Entity details are derived
+  // ONLY from the authenticated user (req.user.vendorId) — a vendor or vendor
+  // staff member can never fetch another store's details. Platform details
+  // come from the active FooterSettings row (same source as the storefront
+  // footer); every field may be empty and the print template hides blanks.
+  async getPrintProfile(req: Request, res: Response) {
+    try {
+      const user = (req as any).user;
+      const isVendorSide = !!user?.vendorId;
+
+      const [platform, vendor] = await Promise.all([
+        prisma.footerSettings.findFirst({
+          where: { isActive: true },
+          select: {
+            companyName: true, logoUrl: true, address: true, email: true,
+            phone1: true, phone2: true, dbidNumber: true, tradeLicense: true,
+          },
+        }),
+        isVendorSide
+          ? prisma.vendor.findUnique({
+              where: { id: user.vendorId },
+              select: {
+                storeName: true, avatar: true, email: true,
+                user: { select: { name: true, email: true, phone: true } },
+                personalInfo: { select: { taxIdNumber: true, businessRegNo: true, companyName: true } },
+                pickupAddress: { select: { detailsAddress: true, city: true, zone: true, area: true } },
+              },
+            })
+          : Promise.resolve(null),
+      ]);
+
+      const addr = vendor?.pickupAddress;
+      const entityAddress = addr
+        ? [addr.detailsAddress, addr.area, addr.zone, addr.city].filter(Boolean).join(", ")
+        : null;
+
+      res.json({
+        success: true,
+        data: {
+          entityType: isVendorSide ? "VENDOR" : "ADMIN",
+          entity: vendor
+            ? {
+                name: vendor.storeName || vendor.user?.name || vendor.user?.email || vendor.user?.phone || vendor.email || null,
+                legalName: vendor.personalInfo?.companyName ?? null,
+                logoUrl: vendor.avatar ?? null,
+                address: entityAddress || null,
+                phone: vendor.user?.phone ?? null,
+                email: vendor.user?.email ?? vendor.email ?? null,
+                taxId: vendor.personalInfo?.taxIdNumber ?? null,
+                registrationNo: vendor.personalInfo?.businessRegNo ?? null,
+              }
+            : null,
+          platform: platform
+            ? {
+                name: platform.companyName,
+                logoUrl: platform.logoUrl,
+                address: platform.address,
+                email: platform.email,
+                phone: [platform.phone1, platform.phone2].filter(Boolean).join(" / ") || null,
+                dbidNumber: platform.dbidNumber || null,
+                tradeLicense: platform.tradeLicense || null,
+              }
+            : null,
+        },
+      });
+    } catch (error: any) {
+      res.status(400).json({ success: false, message: error.message });
     }
   }
 }

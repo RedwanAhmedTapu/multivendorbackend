@@ -213,6 +213,11 @@ export function createFakeBillingDb(seed: Partial<Record<string, Row[]>> = {}) {
         for (const r of rows) applyData(r, data);
         return { count: rows.length };
       },
+      deleteMany: async ({ where }: Row = {}) => {
+        const doomed = find(where);
+        tables[m] = table(m).filter((r) => !doomed.includes(r));
+        return { count: doomed.length };
+      },
       upsert: async ({ where, update, create }: Row) => {
         const r = find(where)[0];
         if (r) { applyData(r, update); return { ...r }; }

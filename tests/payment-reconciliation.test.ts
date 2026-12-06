@@ -233,7 +233,7 @@ test("a first payment still confirms the order exactly as before", async () => {
 test("EPS: a second verified payment is recorded; the shipped order's status is never overwritten and the payment is not marked PAID", async () => {
   const w = world({ a: A_PAID, b: { method: "EPS", meta: { type: "order_payment", merchantTransactionId: "EPS_B" } }, order: { status: "SHIPPED", paymentStatus: "PAID" } });
   const s = install(w);
-  s.set(epsService, "checkTransactionStatus", async () => ({ status: "Success", raw: { ok: 1 } }));
+  s.set(epsService, "checkTransactionStatus", async () => ({ status: "Success", totalAmount: "1500", transactionDate: "2026-01-01T10:05:00Z", raw: { ok: 1 } }));
   try {
     await paymentGatewayService.verifyAndConfirmByTransactionId("EPS_B");
     assert.equal(w.order.status, "SHIPPED");
@@ -250,12 +250,102 @@ test("EPS: a second verified payment is recorded; the shipped order's status is 
 test("EPS: a first verified payment is still applied (CONFIRMED + PAID)", async () => {
   const w = world({ b: { method: "EPS", meta: { type: "order_payment", merchantTransactionId: "EPS_B" } } });
   const s = install(w);
-  s.set(epsService, "checkTransactionStatus", async () => ({ status: "Success", raw: {} }));
+  s.set(epsService, "checkTransactionStatus", async () => ({ status: "Success", totalAmount: "1500", transactionDate: "2026-01-01T10:05:00Z", raw: {} }));
   try {
     await paymentGatewayService.verifyAndConfirmByTransactionId("EPS_B");
     assert.deepEqual([w.order.status, w.order.paymentStatus, w.payments.PAY_B.status], ["CONFIRMED", "PAID", "PAID"]);
   } finally {
     s.restore();
+  }
+});
+
+test("EPS: non-final statuses stay PENDING (never a permanent FAILED); verified failures mark FAILED", async () => {
+  for (const status of ["Pending", "Processing", "Payment Not Completed", "AUTHORIZED", ""]) {
+    const w = world({ b: { method: "EPS", meta: { type: "order_payment", merchantTransactionId: "EPS_B" } } });
+    const s = install(w);
+    s.set(epsService, "checkTransactionStatus", async () => ({ status, totalAmount: "1500", raw: {} }));
+    try {
+      const p = await paymentGatewayService.verifyAndConfirmByTransactionId("EPS_B");
+      assert.equal(p.status, "PENDING", status);
+      assert.equal(w.payments.PAY_B.status, "PENDING", status);
+      assert.equal(w.order.status, "PENDING", status);
+      assert.deepEqual(w.events, [], status);
+    } finally {
+      s.restore();
+    }
+  }
+  for (const status of ["Failed", "Cancelled"]) {
+    const w = world({ b: { method: "EPS", meta: { type: "order_payment", merchantTransactionId: "EPS_B" } } });
+    const s = install(w);
+    s.set(epsService, "checkTransactionStatus", async () => ({ status, totalAmount: "1500", raw: {} }));
+    try {
+      await assert.rejects(paymentGatewayService.verifyAndConfirmByTransactionId("EPS_B"), /not successful/);
+      assert.equal(w.payments.PAY_B.status, "FAILED", status);
+      assert.equal(w.payments.PAY_B.meta.epsStatus, status);
+    } finally {
+      s.restore();
+    }
+  }
+});
+
+test("EPS: Success with a wrong/missing amount is rejected and stays PENDING for review", async () => {
+  for (const totalAmount of ["1000", "abc", undefined]) {
+    const w = world({ b: { method: "EPS", meta: { type: "order_payment", merchantTransactionId: "EPS_B" } } });
+    const s = install(w);
+    s.set(epsService, "checkTransactionStatus", async () => ({ status: "Success", totalAmount, raw: {} }));
+    try {
+      await assert.rejects(paymentGatewayService.verifyAndConfirmByTransactionId("EPS_B"), /amount/i);
+      assert.equal(w.payments.PAY_B.status, "PENDING");
+      assert.equal(w.order.status, "PENDING");
+      assert.deepEqual(w.events, []);
+    } finally {
+      s.restore();
+    }
+  }
+});
+
+test("30-minute window at settlement: completed after the deadline → PAYMENT_WINDOW_EXPIRED; inside → applied", async () => {
+  const deadline = new Date("2026-01-01T10:30:00Z");
+  const epsOrder = { paymentDeadlineAt: deadline };
+  // Gateway completion AFTER the deadline → recorded unapplied, order untouched.
+  {
+    const w = world({ b: { method: "EPS", meta: { type: "order_payment", merchantTransactionId: "EPS_B" } }, order: epsOrder });
+    const s = install(w);
+    s.set(epsService, "checkTransactionStatus", async () => ({ status: "Success", totalAmount: "1500", transactionDate: "2026-01-01T10:31:00Z", raw: {} }));
+    try {
+      await paymentGatewayService.verifyAndConfirmByTransactionId("EPS_B");
+      assert.equal(w.payments.PAY_B.meta.reconciliation.reason, "PAYMENT_WINDOW_EXPIRED");
+      assert.equal(w.payments.PAY_B.status, "PENDING");
+      assert.deepEqual([w.order.status, w.order.paymentStatus], ["PENDING", "PENDING"]);
+      assert.deepEqual(w.events, []);
+    } finally {
+      s.restore();
+    }
+  }
+  // Completed BEFORE the deadline (callback arrived late) → settles normally.
+  {
+    const w = world({ b: { method: "EPS", meta: { type: "order_payment", merchantTransactionId: "EPS_B" } }, order: epsOrder });
+    const s = install(w);
+    s.set(epsService, "checkTransactionStatus", async () => ({ status: "Success", totalAmount: "1500", transactionDate: "2026-01-01T10:29:00Z", raw: {} }));
+    try {
+      await paymentGatewayService.verifyAndConfirmByTransactionId("EPS_B");
+      assert.deepEqual([w.order.status, w.order.paymentStatus, w.payments.PAY_B.status], ["CONFIRMED", "PAID", "PAID"]);
+      assert.deepEqual(w.events, ["0a:O1"]);
+    } finally {
+      s.restore();
+    }
+  }
+  // No usable gateway timestamp → cannot prove lateness → settles normally.
+  {
+    const w = world({ b: { method: "EPS", meta: { type: "order_payment", merchantTransactionId: "EPS_B" } }, order: epsOrder });
+    const s = install(w);
+    s.set(epsService, "checkTransactionStatus", async () => ({ status: "Success", totalAmount: "1500", transactionDate: "2026-01-01 10:31:00", raw: {} }));
+    try {
+      await paymentGatewayService.verifyAndConfirmByTransactionId("EPS_B");
+      assert.deepEqual([w.order.status, w.order.paymentStatus, w.payments.PAY_B.status], ["CONFIRMED", "PAID", "PAID"]);
+    } finally {
+      s.restore();
+    }
   }
 });
 
@@ -357,6 +447,14 @@ test("/payment/init and Pay Now share the session window: a session opened by ei
         fn({
           $executeRaw: async () => 1,
           order: { findUnique: async (a: Row) => ({ ...order, payments: order.payments.filter((p: Row) => p.createdAt >= a.select.payments.where.createdAt.gte) }) },
+          payment: {
+            findMany: async (a: Row) => order.payments.filter((p: Row) => p.status === "PENDING" && p.createdAt >= a.where.createdAt.gte),
+            update: async (a: Row) => {
+              const p = order.payments.find((x: Row) => x.id === a.where.id);
+              if (p) Object.assign(p, a.data);
+              return p;
+            },
+          },
         }),
       );
       chain = run.then(() => undefined, () => undefined);
@@ -374,8 +472,9 @@ test("/payment/init and Pay Now share the session window: a session opened by ei
   set(payNowDeps, "now", () => NOW);
   set(payNowDeps, "initiate", async () => {
     opened++;
-    order.payments.push({ status: "PENDING", meta: { type: "order_payment" }, createdAt: new Date(NOW) });
-    return { gatewayPageURL: "https://gw.example/pay", transactionId: `T${opened}`, sessionKey: "k" };
+    const id = `PAY${opened}`;
+    order.payments.push({ id, status: "PENDING", meta: { type: "order_payment" }, createdAt: new Date(NOW) });
+    return { payment: { id }, gatewayPageURL: "https://gw.example/pay", transactionId: `T${opened}`, sessionKey: "k" };
   });
   const viaInit = () => openOrderGatewaySession({ orderId: "O1", gatewayCode: "", ownerId: null, rejectCod: false, requireReservation: false, requireHttps: false });
   const viaPayNow = () => openOrderGatewaySession({ orderId: "O1", gatewayCode: "", ownerId: "U1", rejectCod: true, requireReservation: true, requireHttps: true });

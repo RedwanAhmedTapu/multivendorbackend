@@ -210,95 +210,54 @@ import { getPlatformSetting as getSetting } from "../modules/shared/platform-set
 
 /** Events 3 (full) / 4 (partial via refunded lines) — per-line VAT +
  *  commission + COGS restock, resolved with the shared per-line logic. */
-export async function postReturnVoucherForOrder(args: {
-  orderId: string; vendorId: string; returnId: string;
-  items: { id: string; variantId: string; quantity: number; price: Decimal | number; returnedQty?: number; unitCost?: Decimal | number | null;
-    variant?: { taxRate: Decimal | number | null; avgCost?: Decimal | number | null; product?: { categoryId: string | null } | null } | null }[];
-  paymentMethod: "ONLINE" | "COD" | "STORE_CREDIT";
-  refundAmount?: Decimal | number; // partial when < itemsTotal
-  vendorReturnId?: string; // PHASE 2 BATCH 1C-5B: quantity-based accounting from a linked VendorReturn
-  createdBy?: string;
-}) {
-  // per-vendor COA is lazily seeded (idempotent per name) before any posting
-  await accountingService.seedVendorCOA(args.vendorId, await systemActorId());
-  let items: Array<{ id: string; variantId: string; quantity: number; price: Decimal | number; returnedQty?: number; unitCost?: Decimal | number | null; variant?: { taxRate: Decimal | number | null; avgCost?: Decimal | number | null; product?: { categoryId: string | null } | null } | null }> = [];
-  if (args.vendorReturnId) {
-    // PHASE 2 BATCH 1C-5B: quantity-based return accounting from the persistent
-    // VendorReturnItem rows (E1 follow-up). Legacy `args.items` is ignored —
-    // returned quantities come from the confirmed physical return.
-    const vr = await prisma.vendorReturn.findUnique({
-      where: { id: args.vendorReturnId },
-      include: {
-        items: {
-          include: {
-            orderItem: { select: { price: true, unitCost: true, taxRate: true, taxTreatment: true } },
-            variant: { select: { taxRate: true, product: { select: { categoryId: true } } } },
-          },
+type ReturnLineItem = {
+  id: string; variantId: string; quantity: number; price: Decimal | number;
+  returnedQty?: number; unitCost?: Decimal | number | null;
+  variant?: { taxRate: Decimal | number | null; avgCost?: Decimal | number | null; product?: { categoryId: string | null } | null } | null;
+};
+
+async function loadVendorReturnItems(vendorReturnId: string, db: any): Promise<ReturnLineItem[]> {
+  const vr = await db.vendorReturn.findUnique({
+    where: { id: vendorReturnId },
+    include: {
+      items: {
+        include: {
+          orderItem: { select: { price: true, unitCost: true, taxRate: true, taxTreatment: true } },
+          variant: { select: { taxRate: true, product: { select: { categoryId: true } } } },
         },
       },
-    });
-    if (!vr || vr.items.length === 0) throw new Error("Linked VendorReturn has no items");
-    items = vr.items.map((ri: any) => ({
-      id: ri.orderItemId,
-      variantId: ri.variantId,
-      quantity: ri.orderItem.quantity, // shipped/sold quantity (for the shipped-qty guard)
-      price: ri.orderItem.price,
-      returnedQty: ri.quantity, // actual returned quantity from the VendorReturnItem
-      unitCost: ri.orderItem.unitCost,
-      // PHASE 2 BATCH 1C-6A: the return voucher needs the SALE-TIME tax
-      // snapshot and the variant's categoryId — without them the VAT reversal
-      // leg is dropped entirely (rate resolved as 0) and the commission
-      // resolver cannot reach VENDOR_CATEGORY / CATEGORY levels. The
-      // OrderItem snapshot is authoritative; snapshot-less legacy lines fall
-      // back to the current variant rate.
-      variant: {
-        taxRate: ri.orderItem.taxRate ?? ri.variant?.taxRate ?? null,
-        product: { categoryId: ri.variant?.product?.categoryId ?? null },
-      },
-    }));
-  } else {
-    items = await Promise.all(args.items.map(async (item) => {
-      if (item.variant) return item;
-      const v = await prisma.productVariant.findUnique({
-        where: { id: item.variantId },
-        select: { taxRate: true, avgCost: true, product: { select: { categoryId: true } } },
-      });
-      return { ...item, variant: v ?? null };
-    }));
-  }
+    },
+  });
+  if (!vr || vr.items.length === 0) throw new Error("Linked VendorReturn has no items");
+  return vr.items.map((ri: any) => ({
+    id: ri.orderItemId,
+    variantId: ri.variantId,
+    quantity: ri.orderItem.quantity, // shipped/sold quantity (for the shipped-qty guard)
+    price: ri.orderItem.price,
+    returnedQty: ri.quantity, // actual returned quantity from the VendorReturnItem
+    unitCost: ri.orderItem.unitCost,
+    // PHASE 2 BATCH 1C-6A: the return voucher needs the SALE-TIME tax
+    // snapshot and the variant's categoryId — without them the VAT reversal
+    // leg is dropped entirely (rate resolved as 0) and the commission
+    // resolver cannot reach VENDOR_CATEGORY / CATEGORY levels. The
+    // OrderItem snapshot is authoritative; snapshot-less legacy lines fall
+    // back to the current variant rate.
+    variant: {
+      taxRate: ri.orderItem.taxRate ?? ri.variant?.taxRate ?? null,
+      product: { categoryId: ri.variant?.product?.categoryId ?? null },
+    },
+  }));
+}
+
+async function sumReturnAmounts(items: ReturnLineItem[], vendorId: string) {
   let productBase = new Decimal(0); let productVat = new Decimal(0);
   let commissionBase = new Decimal(0); let commissionVat = new Decimal(0);
   let cogsToRestore = new Decimal(0);
-  // PHASE 2 BATCH 1C-5B: transaction-safe quantity validation — total returned
-  // per OrderItem across ALL CONFIRMED returns (including this one) must never
-  // exceed the shipped/sold quantity. FOR UPDATE on the vendor_orders row
-  // serializes concurrent returns for the same vendor order.
-  if (args.vendorReturnId) {
-    await prisma.$transaction(async (tx) => {
-      const voId = (await prisma.vendorReturn.findUnique({ where: { id: args.vendorReturnId! }, select: { vendorOrderId: true } }))!.vendorOrderId;
-      await tx.$executeRaw`SELECT "id" FROM "vendor_orders" WHERE "id" = ${voId} FOR UPDATE`;
-      for (const item of items) {
-        if (item.returnedQty === undefined || item.returnedQty <= 0) {
-          throw new Error(`Invalid returned quantity for item ${item.id}: ${item.returnedQty}`);
-        }
-        const prior = await tx.vendorReturnItem.aggregate({
-          where: { orderItemId: item.id, return: { vendorOrderId: voId, status: "CONFIRMED", id: { not: args.vendorReturnId } } },
-          _sum: { quantity: true },
-        });
-        const alreadyReturned = prior._sum.quantity ?? 0;
-        if (alreadyReturned + item.returnedQty > item.quantity) {
-          throw new Error(
-            `Return quantity exceeds shipped quantity for item ${item.id}: shipped ${item.quantity}, already returned ${alreadyReturned}, requested ${item.returnedQty}`,
-          );
-        }
-      }
-    });
-  }
   for (const item of items) {
     const returnedQty = item.returnedQty ?? item.quantity;
     const lineTotal = new Decimal(item.price).times(returnedQty);
     const lineTaxRate = new Decimal(item.variant?.taxRate ?? 0).dividedBy(100);
-    const resolved = await resolveRate(args.vendorId, item.variant?.product?.categoryId ?? null);
+    const resolved = await resolveRate(vendorId, item.variant?.product?.categoryId ?? null);
     const lineCommission = lineTotal.times(resolved.rate);
     productBase = productBase.plus(lineTotal);
     productVat = productVat.plus(lineTotal.times(lineTaxRate));
@@ -316,6 +275,80 @@ export async function postReturnVoucherForOrder(args: {
       console.warn(`[order-accounting] COGS WARNING: variant ${item.variantId} has null/0 avgCost — return COGS not restored for it.`);
     }
   }
+  return { productBase, productVat, commissionBase, commissionVat, cogsToRestore };
+}
+
+/** Read-only settlement preview for a CONFIRMED VendorReturn: the exact
+ *  amounts the return voucher would reverse, and `settlement` = the amount
+ *  the customer is owed for those goods (product base + VAT; delivery
+ *  charges and PG fees are non-refundable by policy). Used to validate a
+ *  refund's amount BEFORE any voucher is posted. */
+export async function previewReturnSettlement(vendorReturnId: string, db: any = prisma) {
+  const items = await loadVendorReturnItems(vendorReturnId, db);
+  const vr = await db.vendorReturn.findUnique({ where: { id: vendorReturnId }, select: { vendorId: true, vendorOrderId: true } });
+  const amounts = await sumReturnAmounts(items, vr!.vendorId);
+  return { ...amounts, settlement: amounts.productBase.plus(amounts.productVat), vendorId: vr!.vendorId, vendorOrderId: vr!.vendorOrderId };
+}
+
+export async function postReturnVoucherForOrder(args: {
+  orderId: string; vendorId: string; returnId: string;
+  items: { id: string; variantId: string; quantity: number; price: Decimal | number; returnedQty?: number; unitCost?: Decimal | number | null;
+    variant?: { taxRate: Decimal | number | null; avgCost?: Decimal | number | null; product?: { categoryId: string | null } | null } | null }[];
+  paymentMethod: "ONLINE" | "COD" | "STORE_CREDIT";
+  refundAmount?: Decimal | number; // partial when < itemsTotal
+  vendorReturnId?: string; // PHASE 2 BATCH 1C-5B: quantity-based accounting from a linked VendorReturn
+  createdBy?: string;
+  db?: any; // caller-owned transaction client — voucher + payable writes join it
+}) {
+  // per-vendor COA is lazily seeded (idempotent per name) before any posting
+  await accountingService.seedVendorCOA(args.vendorId, await systemActorId());
+  const pdb: any = args.db ?? prisma;
+  let items: ReturnLineItem[] = [];
+  if (args.vendorReturnId) {
+    // PHASE 2 BATCH 1C-5B: quantity-based return accounting from the persistent
+    // VendorReturnItem rows (E1 follow-up). Legacy `args.items` is ignored —
+    // returned quantities come from the confirmed physical return.
+    items = await loadVendorReturnItems(args.vendorReturnId, pdb);
+  } else {
+    items = await Promise.all(args.items.map(async (item) => {
+      if (item.variant) return item;
+      const v = await prisma.productVariant.findUnique({
+        where: { id: item.variantId },
+        select: { taxRate: true, avgCost: true, product: { select: { categoryId: true } } },
+      });
+      return { ...item, variant: v ?? null };
+    }));
+  }
+  // PHASE 2 BATCH 1C-5B: transaction-safe quantity validation — total returned
+  // per OrderItem across ALL CONFIRMED returns (including this one) must never
+  // exceed the shipped/sold quantity. FOR UPDATE on the vendor_orders row
+  // serializes concurrent returns for the same vendor order. When the caller
+  // owns the transaction the guard runs on its client directly (the caller's
+  // tx already holds the row locks until commit).
+  if (args.vendorReturnId) {
+    const guard = async (q: any) => {
+      const voId = (await q.vendorReturn.findUnique({ where: { id: args.vendorReturnId! }, select: { vendorOrderId: true } }))!.vendorOrderId;
+      await q.$executeRaw`SELECT "id" FROM "vendor_orders" WHERE "id" = ${voId} FOR UPDATE`;
+      for (const item of items) {
+        if (item.returnedQty === undefined || item.returnedQty <= 0) {
+          throw new Error(`Invalid returned quantity for item ${item.id}: ${item.returnedQty}`);
+        }
+        const prior = await q.vendorReturnItem.aggregate({
+          where: { orderItemId: item.id, return: { vendorOrderId: voId, status: "CONFIRMED", id: { not: args.vendorReturnId } } },
+          _sum: { quantity: true },
+        });
+        const alreadyReturned = prior._sum.quantity ?? 0;
+        if (alreadyReturned + item.returnedQty > item.quantity) {
+          throw new Error(
+            `Return quantity exceeds shipped quantity for item ${item.id}: shipped ${item.quantity}, already returned ${alreadyReturned}, requested ${item.returnedQty}`,
+          );
+        }
+      }
+    };
+    if (args.db) await guard(pdb);
+    else await prisma.$transaction((tx) => guard(tx));
+  }
+  const { productBase, productVat, commissionBase, commissionVat, cogsToRestore } = await sumReturnAmounts(items, args.vendorId);
   const isPartial = args.refundAmount !== undefined && new Decimal(args.refundAmount).lessThan(productBase);
   // PHASE 2 BATCH 1C-3A + 1C-5B: COGS reversal uses the sale-time unitCost
   // snapshot × actual returned quantity. The financial refund amount is a
@@ -326,6 +359,7 @@ export async function postReturnVoucherForOrder(args: {
     productBase, productVat, commissionBase, commissionVat, cogsToRestore,
     refundMethod: args.paymentMethod === "COD" ? "PG" : "PG",
     createdBy: args.createdBy ?? (await systemActorId()),
+    db: args.db,
   });
 }
 
@@ -349,30 +383,39 @@ export async function consumeVendorReturnsForRefund(args: {
   paymentMethod: "COD" | "ONLINE" | "STORE_CREDIT";
   refundAmount: Decimal | number;
   createdBy?: string;
+  db?: any; // caller-owned transaction client: claim + vouchers + payable sync commit or roll back together
 }) {
-  const order = await prisma.order.findUnique({
+  const order = await (args.db ?? prisma).order.findUnique({
     where: { id: args.orderId },
     include: { vendorOrders: { select: { id: true, vendorId: true, items: true } } },
   });
   if (!order) throw new Error("Order not found for return consumption");
 
   const consumed: Array<{ vendorReturnId: string; vendorId: string }> = [];
+  const db: any = args.db ?? prisma;
   for (const vo of order.vendorOrders) {
-    const claimed = await prisma.$transaction(async (tx) => {
-      const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    // When the caller owns the transaction the claim runs on its client
+    // directly (Prisma strips $transaction from tx clients); the FOR UPDATE
+    // + guarded update still serialize against concurrent refunds because
+    // the caller's transaction holds the row locks until commit.
+    const claim = async (q: any) => {
+      const rows = await q.$queryRaw<Array<{ id: string }>>`
         SELECT "id" FROM "vendor_returns"
         WHERE "vendorOrderId" = ${vo.id}
           AND "status" = 'CONFIRMED'
           AND ("refundId" IS NULL OR "refundId" = ${args.refundId})
         FOR UPDATE`;
       if (rows.length === 0) return [];
-      await tx.vendorReturn.updateMany({
-        where: { id: { in: rows.map((r) => r.id) } },
+      await q.vendorReturn.updateMany({
+        where: { id: { in: rows.map((r: { id: string }) => r.id) } },
         data: { refundId: args.refundId },
       });
       return rows;
-    });
-    for (const vr of claimed) {
+    };
+    const rows = args.db
+      ? await claim(db)
+      : await prisma.$transaction((tx) => claim(tx));
+    for (const vr of rows) {
       await postReturnVoucherForOrder({
         orderId: args.orderId,
         vendorId: vo.vendorId,
@@ -382,6 +425,7 @@ export async function consumeVendorReturnsForRefund(args: {
         refundAmount: args.refundAmount,
         vendorReturnId: vr.id,
         createdBy: args.createdBy,
+        db,
       });
       // Agent commission reversal (docs/agent-system-plan.md §5.2): idempotent
       // per (commission, return); never throws into the refund flow.
@@ -403,15 +447,19 @@ export async function postGoodwillRefundVoucher(args: {
 }
 
 /** Reverse the Event 0a escrow voucher for a paid order (paid pre-delivery
- *  cancel). Idempotent: no POSTED 0a voucher → no-op. */
-export async function reverseEvent0aForOrder(orderId: string, reason: string, userId?: string) {
+ *  cancel). Idempotent: no POSTED 0a voucher → no-op. The ledger actor stays
+ *  the system user (the audit FK must point at a real platform user); the
+ *  real initiator is recorded on the audit row (11.4). */
+export async function reverseEvent0aForOrder(orderId: string, reason: string, initiatorUserId?: string) {
   const v0a = await prisma.voucher.findFirst({
     where: { eventTrigger: "ORDER_PLACED", orderId, status: "POSTED" },
     select: { id: true },
   });
   if (!v0a) return { reversed: false, reason: "no posted Event 0a voucher" };
-  // reversal writes audit rows against a real platform user — the customer
-  // session id is not FK-valid for audit_logs_userId.
-  await accountingService.reverseVoucher(v0a.id, reason, await systemActorId());
+  await accountingService.performVoucherReversal(v0a.id, reason, {
+    actorUserId: await systemActorId(),
+    initiatorUserId: initiatorUserId ?? null,
+    source: "ORDER_CANCEL",
+  });
   return { reversed: true, voucherId: v0a.id };
 }

@@ -160,6 +160,7 @@ async calculateDeliveryFees(req: Request, res: Response, next: NextFunction) {
     }
     const codRaw = req.body?.codEnabled ?? req.query?.codEnabled;
     const codEnabled = codRaw === true || codRaw === 'true' || codRaw === '1';
+    const voucherCode = (req.body?.voucherCode || req.query?.voucherCode) as string | undefined;
 
     // Validation
     if (!userAddressId) {
@@ -181,7 +182,8 @@ async calculateDeliveryFees(req: Request, res: Response, next: NextFunction) {
       sessionId,
       userAddressId,
       codEnabled,
-      selectedItemIds
+      selectedItemIds,
+      voucherCode
     );
 
     const errorMessage = !deliveryFees.complete

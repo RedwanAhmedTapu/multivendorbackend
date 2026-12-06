@@ -1,0 +1,152 @@
+URL: http://localhost:3000/admin-dashboard/accounting?tab=trial-balance
+
+FinixMart
+ADMIN DASHBOARD
+Dashboard
+Account Security
+Vendors
+All Vendors
+Vendor Payouts
+Commission
+Performance
+Customers
+All Customers
+Customer Reviews
+Live Chat
+Employees
+My HR
+Orders
+All Orders
+Review Queue
+Payment Reconciliation
+Refunds
+Accounting
+Categories
+Categories
+Bulk Categories
+Add Brand
+Brand Management
+Products
+All Products
+Product Recommendations
+Locations
+Courier & Shipping
+Providers
+Credentials
+Location Sync
+Mapping
+Pickup Stores
+Offers & Coupons
+All Offers
+Add Offer
+Promotions & Programmes
+Email & SMS Campaigns
+Advertisements
+Subscriptions & Memberships
+Plans & Subscriptions
+Agents
+Settings
+Themes & Layouts
+Product Card Design
+Global Color Palette
+Content
+Banners
+Campaign
+Blogs
+FAQ
+RA
+Redwan Ahmed
+01951959919
+ADMIN
+Session Active
+Logout
+Accounting
+
+Platform ledger, vouchers, accounts and reports
+
+06 Dec 2026
+Overview
+Vouchers
+New Voucher
+Chart of Accounts
+Periods
+Trial Balance
+Ledger
+Trial balance
+
+Debit and credit balances for every account
+
+Export
+Print
+As of date
+Balanced
+CODE	ACCOUNT	DEBIT	CREDIT
+ASSET
+ADM-AST-0001	Receivable from Payment Gateway (SSLCommerz)	৳ 184,702.00	৳ 89,020.00
+ADM-AST-0002	Receivable from Courier (COD)	৳ 222,448.20	৳ 0.00
+ADM-AST-0003	Receivable from Courier (Claims)	৳ 0.00	৳ 0.00
+ADM-AST-0004	Cash in Operating Bank Account	৳ 250.00	৳ 205,038.55
+ADM-AST-0005	Input Tax Recoverable (VAT/GST)	৳ 0.00	৳ 0.00
+Subtotal — asset	৳ 407,400.20	৳ 294,058.55
+LIABILITY
+ADM-LIB-0001	AP — Globar Logistic Group (Liability)	৳ 0.00	৳ 0.00
+ADM-LIB-0002	Customer Deposit Liability	৳ 100,060.00	৳ 184,702.00
+ADM-LIB-0003	Vendor Payables	৳ 317,262.65	৳ 220,413.14
+ADM-LIB-0004	Payable to Courier	৳ 0.00	৳ 600.00
+ADM-LIB-0005	Payable to Payment Gateway (Refunds)	৳ 0.00	৳ 112,474.10
+ADM-LIB-0006	Store Credit Liability	৳ 0.00	৳ 0.00
+ADM-LIB-0007	Output Tax Payable (VAT/GST)	৳ 543.57	৳ 1,077.15
+Subtotal — liability	৳ 417,866.22	৳ 519,266.39
+INCOME
+ADM-INC-0001	Platform Commission Income	৳ 10,921.48	৳ 22,622.97
+ADM-INC-0002	Courier Delivery Income	৳ 0.00	৳ 840.00
+Subtotal — income	৳ 10,921.48	৳ 23,462.97
+EXPENSE
+ADM-EXP-0001	Platform Discount Expense	৳ 250.00	৳ 250.00
+ADM-EXP-0002	Payment Gateway Fees Expense	৳ 0.00	৳ 0.00
+ADM-EXP-0003	COD Collection Fees Expense	৳ 0.00	৳ 0.00
+ADM-EXP-0004	Courier Delivery Fees Expense	৳ 600.00	৳ 0.00
+ADM-EXP-0005	Courier Return Delivery Expense	৳ 0.00	৳ 0.00
+ADM-EXP-0006	Lost in Transit Expense	৳ 0.00	৳ 0.00
+ADM-EXP-0007	Goodwill/Platform Compensation	৳ 0.00	৳ 0.00
+Subtotal — expense	৳ 850.00	৳ 250.00
+GRAND TOTAL	৳ 837,037.91	৳ 837,037.91
+TRIAL BALANCE
+As of: 06 Dec 2026
+Printed: 06 Dec 2026, 03:10 pm (Asia/Dhaka) · By: Redwan Ahmed · Page 1 of 1
+CODE	ACCOUNT	DEBIT	CREDIT
+ASSET
+ADM-AST-0001	Receivable from Payment Gateway (SSLCommerz)	৳ 184,702.00	৳ 89,020.00
+ADM-AST-0002	Receivable from Courier (COD)	৳ 222,448.20	৳ 0.00
+ADM-AST-0003	Receivable from Courier (Claims)	৳ 0.00	৳ 0.00
+ADM-AST-0004	Cash in Operating Bank Account	৳ 250.00	৳ 205,038.55
+ADM-AST-0005	Input Tax Recoverable (VAT/GST)	৳ 0.00	৳ 0.00
+Subtotal — asset	৳ 407,400.20	৳ 294,058.55
+LIABILITY
+ADM-LIB-0001	AP — Globar Logistic Group (Liability)	৳ 0.00	৳ 0.00
+ADM-LIB-0002	Customer Deposit Liability	৳ 100,060.00	৳ 184,702.00
+ADM-LIB-0003	Vendor Payables	৳ 317,262.65	৳ 220,413.14
+ADM-LIB-0004	Payable to Courier	৳ 0.00	৳ 600.00
+ADM-LIB-0005	Payable to Payment Gateway (Refunds)	৳ 0.00	৳ 112,474.10
+ADM-LIB-0006	Store Credit Liability	৳ 0.00	৳ 0.00
+ADM-LIB-0007	Output Tax Payable (VAT/GST)	৳ 543.57	৳ 1,077.15
+Subtotal — liability	৳ 417,866.22	৳ 519,266.39
+INCOME
+ADM-INC-0001	Platform Commission Income	৳ 10,921.48	৳ 22,622.97
+ADM-INC-0002	Courier Delivery Income	৳ 0.00	৳ 840.00
+Subtotal — income	৳ 10,921.48	৳ 23,462.97
+EXPENSE
+ADM-EXP-0001	Platform Discount Expense	৳ 250.00	৳ 250.00
+ADM-EXP-0002	Payment Gateway Fees Expense	৳ 0.00	৳ 0.00
+ADM-EXP-0003	COD Collection Fees Expense	৳ 0.00	৳ 0.00
+ADM-EXP-0004	Courier Delivery Fees Expense	৳ 600.00	৳ 0.00
+ADM-EXP-0005	Courier Return Delivery Expense	৳ 0.00	৳ 0.00
+ADM-EXP-0006	Lost in Transit Expense	৳ 0.00	৳ 0.00
+ADM-EXP-0007	Goodwill/Platform Compensation	৳ 0.00	৳ 0.00
+Subtotal — expense	৳ 850.00	৳ 250.00
+Grand total	৳ 837,037.91	৳ 837,037.91
+Total Debit: ৳ 837,037.91 · Total Credit: ৳ 837,037.91 · Difference: ৳ 0.00 (balanced)
+Prepared by
+Checked by
+Approved by
+Page 1 of 1

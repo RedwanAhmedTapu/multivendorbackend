@@ -202,7 +202,7 @@ test("EPS: Failed/Cancelled at the gateway → FAILED; Success → applied; Pend
   }
   const w = eps();
   const s = install(w, () => assert.fail("no SSLCommerz call"));
-  s.set(epsService, "checkTransactionStatus", async () => ({ status: "Success", raw: {} }));
+  s.set(epsService, "checkTransactionStatus", async () => ({ status: "Success", totalAmount: "1500", transactionDate: "2026-01-01T10:05:00Z", raw: {} }));
   try {
     await paymentGatewayService.markFailedOrCancelled("E1", "FAILED");
     assert.deepEqual([w.order.status, w.payment.status], ["CONFIRMED", "PAID"]);

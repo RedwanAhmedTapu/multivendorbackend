@@ -10,8 +10,38 @@ import { sanitizeCourierError } from '../lib/courier/redact.ts';
 // every handler — list, single get, create, update AND activate/deactivate —
 // applies it. See src/lib/courier/credentials.ts.
 import { sanitizeCredential, sanitizeCredentials } from '../lib/courier/credentials.ts';
+import { withProviderPriority } from '../modules/courier/rate-limit/rate-limit.service.ts';
+// The admin environment comes only from the shared UI switch; every credential
+// request names it and the stored row must belong to it.
+import {
+  EnvironmentMismatchError,
+  EnvironmentRequiredError,
+  requireEnvironment,
+} from '../modules/courier/environment.ts';
 
 const prisma = new PrismaClient();
+
+/** Maps the environment errors to their 400/409 contract; everything else
+ *  keeps the existing sanitized error path. */
+function handleCredentialError(error: any, res: Response, next: NextFunction) {
+  if (error instanceof EnvironmentRequiredError || error instanceof EnvironmentMismatchError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+    });
+  }
+  return next(sanitizeCourierError(error));
+}
+
+/** The stored credential row must belong to the environment the UI is on. */
+function assertCredentialEnvironment(credential: { environment?: unknown }, requested: unknown) {
+  const environment = requireEnvironment(requested);
+  if (credential.environment !== environment) {
+    throw new EnvironmentMismatchError(String(credential.environment), environment);
+  }
+  return environment;
+}
 
 // ==================== WAREHOUSE PICKUP MAPPING HELPERS ====================
 
@@ -114,8 +144,9 @@ async function storeDataForWarehouse(
   courierProviderId: string,
   locationId: string,
   storeData: Record<string, any>,
+  environment: 'SANDBOX' | 'PRODUCTION',
 ) {
-  const area = await courierService.getPickupServiceableArea(courierProviderId, locationId);
+  const area = await courierService.getPickupServiceableArea(courierProviderId, locationId, environment);
   if (!area) {
     throw new PickupMappingError(422, 'WAREHOUSE_LOCATION_NOT_MAPPED', `${providerName} has no pickup area mapping for this warehouse's location`);
   }
@@ -147,8 +178,9 @@ async function assertStoreMatchesWarehouseLocation(
   courierProviderId: string,
   warehouseLocationId: string,
   store: { cityId: string | null; zoneId: string | null; areaId: string | null },
+  environment: 'SANDBOX' | 'PRODUCTION',
 ) {
-  const area = await courierService.getPickupServiceableArea(courierProviderId, warehouseLocationId);
+  const area = await courierService.getPickupServiceableArea(courierProviderId, warehouseLocationId, environment);
   if (!area) {
     throw new PickupMappingError(422, 'WAREHOUSE_LOCATION_NOT_MAPPED', `${providerName} has no pickup area mapping for this warehouse's location`);
   }
@@ -380,13 +412,10 @@ export class CourierController {
       const { courierProviderId, environment, isActive, vendorId } = req.query;
 
       const filters: any = {};
-      
+      filters.environment = requireEnvironment(environment);
+
       if (courierProviderId) {
         filters.courierProviderId = courierProviderId as string;
-      }
-      
-      if (environment) {
-        filters.environment = environment as 'SANDBOX' | 'PRODUCTION';
       }
       
       if (isActive !== undefined) {
@@ -406,7 +435,7 @@ export class CourierController {
         count: result.length,
       });
     } catch (error: any) {
-      next(sanitizeCourierError(error));
+      handleCredentialError(error, res, next);
     }
   }
 
@@ -418,21 +447,23 @@ export class CourierController {
     try {
       const { credentialId } = req.params;
 
-      const result = sanitizeCredential(await courierService.getCredentialById(credentialId));
+      const credential = await courierService.getCredentialById(credentialId);
 
-      if (!result) {
+      if (!credential) {
         return res.status(404).json({
           success: false,
           message: 'Credentials not found',
         });
       }
 
+      assertCredentialEnvironment(credential, req.query.environment);
+
       res.status(200).json({
         success: true,
-        data: result,
+        data: sanitizeCredential(credential),
       });
     } catch (error: any) {
-      next(sanitizeCourierError(error));
+      handleCredentialError(error, res, next);
     }
   }
 
@@ -457,16 +488,17 @@ export class CourierController {
       } = req.body;
 
       // Validation
-      if (!courierProviderId || !environment) {
+      if (!courierProviderId) {
         return res.status(400).json({
           success: false,
-          message: 'courierProviderId and environment are required',
+          message: 'courierProviderId is required',
         });
       }
+      const selectedEnvironment = requireEnvironment(environment);
 
       const result = await courierService.createPlatformCourierCredentials({
         courierProviderId,
-        environment,
+        environment: selectedEnvironment,
         clientId,
         clientSecret,
         username,
@@ -484,7 +516,7 @@ export class CourierController {
         data: sanitizeCredential(result),
       });
     } catch (error: any) {
-      next(sanitizeCourierError(error));
+      handleCredentialError(error, res, next);
     }
   }
 
@@ -497,6 +529,17 @@ export class CourierController {
       const { credentialId } = req.params;
       const updateData = req.body;
 
+      const existing = await courierService.getCredentialById(credentialId);
+      if (!existing) {
+        return res.status(404).json({
+          success: false,
+          message: 'Credentials not found',
+        });
+      }
+      assertCredentialEnvironment(existing, updateData?.environment);
+      // environment is immutable here — it identifies the row being edited.
+      delete updateData.environment;
+
       const result = await courierService.updatePlatformCourierCredentials(
         credentialId,
         updateData
@@ -508,7 +551,7 @@ export class CourierController {
         data: sanitizeCredential(result),
       });
     } catch (error: any) {
-      next(sanitizeCourierError(error));
+      handleCredentialError(error, res, next);
     }
   }
 
@@ -520,6 +563,15 @@ export class CourierController {
     try {
       const { credentialId } = req.params;
 
+      const existing = await courierService.getCredentialById(credentialId);
+      if (!existing) {
+        return res.status(404).json({
+          success: false,
+          message: 'Credentials not found',
+        });
+      }
+      assertCredentialEnvironment(existing, req.query.environment);
+
       await courierService.deletePlatformCourierCredentials(credentialId);
 
       res.status(200).json({
@@ -527,7 +579,7 @@ export class CourierController {
         message: 'Courier credentials deleted successfully',
       });
     } catch (error: any) {
-      next(sanitizeCourierError(error));
+      handleCredentialError(error, res, next);
     }
   }
 
@@ -538,6 +590,15 @@ export class CourierController {
   async toggleCredentialStatus(req: Request, res: Response, next: NextFunction) {
     try {
       const { credentialId } = req.params;
+
+      const existing = await courierService.getCredentialById(credentialId);
+      if (!existing) {
+        return res.status(404).json({
+          success: false,
+          message: 'Credentials not found',
+        });
+      }
+      assertCredentialEnvironment(existing, req.query.environment);
 
       const result = await courierService.toggleCredentialStatus(credentialId);
 
@@ -550,7 +611,7 @@ export class CourierController {
         data: sanitizeCredential(result),
       });
     } catch (error: any) {
-      next(sanitizeCourierError(error));
+      handleCredentialError(error, res, next);
     }
   }
 
@@ -574,33 +635,38 @@ export class CourierController {
         });
       }
 
+      assertCredentialEnvironment(credential, req.query.environment);
+
       let testResult: any = { success: false, message: '' };
 
-      // Test based on courier provider
-      if (credential.courier_providers.name === 'Pathao') {
-        try {
-          await courierService.pathaoIssueToken(
-            credential.courierProviderId,
-            credential.environment
-          );
-          testResult = { success: true, message: 'Pathao credentials are valid' };
-        } catch (error: any) {
-          testResult = { success: false, message: `Pathao test failed: ${error.message}` };
+      // Test runs at TEST priority: it must never jump ahead of a booking and
+      // never starve a running sync (the limiter keeps both queued fairly).
+      await withProviderPriority('TEST', async () => {
+        if (credential.courier_providers.name === 'Pathao') {
+          try {
+            await courierService.pathaoIssueToken(
+              credential.courierProviderId,
+              credential.environment
+            );
+            testResult = { success: true, message: 'Pathao credentials are valid' };
+          } catch (error: any) {
+            testResult = { success: false, message: `Pathao test failed: ${error.message}` };
+          }
+        } else if (credential.courier_providers.name === 'RedX') {
+          try {
+            await courierService.redxGetAreas(
+              credential.courierProviderId,
+              undefined,
+              credential.environment
+            );
+            testResult = { success: true, message: 'RedX credentials are valid' };
+          } catch (error: any) {
+            testResult = { success: false, message: `RedX test failed: ${error.message}` };
+          }
+        } else {
+          testResult = { success: false, message: 'Credential testing not implemented for this provider' };
         }
-      } else if (credential.courier_providers.name === 'RedX') {
-        try {
-          await courierService.redxGetAreas(
-            credential.courierProviderId,
-            undefined,
-            credential.environment
-          );
-          testResult = { success: true, message: 'RedX credentials are valid' };
-        } catch (error: any) {
-          testResult = { success: false, message: `RedX test failed: ${error.message}` };
-        }
-      } else {
-        testResult = { success: false, message: 'Credential testing not implemented for this provider' };
-      }
+      });
 
       res.status(200).json({
         success: testResult.success,
@@ -611,7 +677,7 @@ export class CourierController {
         },
       });
     } catch (error: any) {
-      next(sanitizeCourierError(error));
+      handleCredentialError(error, res, next);
     }
   }
 
@@ -634,6 +700,8 @@ export class CourierController {
           message: 'Credentials not found',
         });
       }
+
+      assertCredentialEnvironment(credential, req.query.environment);
 
       if (credential.courier_providers.authType !== 'OAUTH2') {
         return res.status(400).json({
@@ -662,7 +730,7 @@ export class CourierController {
         });
       }
     } catch (error: any) {
-      next(sanitizeCourierError(error));
+      handleCredentialError(error, res, next);
     }
   }
 
@@ -727,7 +795,7 @@ export class CourierController {
    */
   async syncServiceableAreas(req: Request, res: Response, next: NextFunction) {
     try {
-      const { courierProviderId, areas } = req.body;
+      const { courierProviderId, areas, environment } = req.body;
 
       if (!courierProviderId || !areas || !Array.isArray(areas)) {
         return res.status(400).json({
@@ -736,7 +804,12 @@ export class CourierController {
         });
       }
 
-      const result = await courierService.syncServiceableAreas(courierProviderId, areas);
+      // The catalogue this write lands in must be named; there is no default.
+      const result = await courierService.syncServiceableAreas(
+        courierProviderId,
+        areas,
+        requireEnvironment(environment),
+      );
 
       res.status(200).json({
         success: true,
@@ -744,7 +817,7 @@ export class CourierController {
         data: result,
       });
     } catch (error: any) {
-      next(sanitizeCourierError(error));
+      handleCredentialError(error, res, next);
     }
   }
 
@@ -913,7 +986,7 @@ export class CourierController {
         if (pre.providerName !== 'Pathao') {
           throw new PickupMappingError(400, 'PROVIDER_MISMATCH', 'courierProviderId is not the Pathao provider');
         }
-        effectiveStoreData = await storeDataForWarehouse('Pathao', courierProviderId, pre.warehouse.locationId, storeData);
+        effectiveStoreData = await storeDataForWarehouse('Pathao', courierProviderId, pre.warehouse.locationId, storeData, environment);
       }
 
       const result = await courierService.pathaoCreateStore(
@@ -1063,7 +1136,7 @@ export class CourierController {
         if (pre.providerName !== 'RedX') {
           throw new PickupMappingError(400, 'PROVIDER_MISMATCH', 'courierProviderId is not the RedX provider');
         }
-        effectiveStoreData = await storeDataForWarehouse('RedX', courierProviderId, pre.warehouse.locationId, storeData);
+        effectiveStoreData = await storeDataForWarehouse('RedX', courierProviderId, pre.warehouse.locationId, storeData, environment);
       }
 
       const result = await courierService.redxCreatePickupStore(
@@ -1400,7 +1473,7 @@ export class CourierController {
         });
       }
       // the store must provably be at this warehouse's provider location
-      await assertStoreMatchesWarehouseLocation(providerName, courierProviderId, warehouse.locationId, store);
+      await assertStoreMatchesWarehouseLocation(providerName, courierProviderId, warehouse.locationId, store, environment);
 
       const result = await warehouseCourierPickupService.linkStore(
         {
@@ -1481,7 +1554,7 @@ export class CourierController {
         cityId: mapping.providerCityId,
         zoneId: mapping.providerZoneId,
         areaId: mapping.providerAreaId,
-      });
+      }, credential.environment as 'SANDBOX' | 'PRODUCTION');
       const result = await warehouseCourierPickupService.activate(mapping.id, actor, { rawData: store.raw, verifiedAt: new Date() });
       res.status(200).json({ success: true, data: result!.mapping, replacedIds: result!.replacedIds });
     } catch (error: any) {

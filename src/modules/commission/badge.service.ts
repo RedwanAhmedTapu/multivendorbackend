@@ -1,5 +1,6 @@
-// Badge-wise commission: badge definitions, rules (base % + optional
-// category overrides) and eligibility-based auto assignment.
+// Badge-wise commission: badge definitions, discount rules (FIXED_POINTS or
+// PERCENT off the category/global base, optional per-category override) and
+// eligibility-based auto assignment.
 //
 // Eligibility is computed from live VendorOrder / Review rows — NOT from the
 // VendorPerformance cache (audit: the cache is unmaintained).
@@ -7,8 +8,10 @@ import { prisma } from "../../config/prisma.ts";
 import {
   assertPercent,
   CommissionConfigError,
+  normalizeDiscountType,
   recordRateChange,
   roundPercent,
+  type BadgeDiscountType,
 } from "./commission-rate.service.ts";
 import { loadCategoryPaths } from "./commission.service.ts";
 
@@ -98,17 +101,20 @@ export async function listBadges() {
         ? {
             id: rule.id,
             mode: rule.mode,
-            baseRate: roundPercent(rule.baseRate),
+            discountType: normalizeDiscountType(rule.discountType),
+            discountValue: roundPercent(rule.discountValue ?? 0),
             priority: rule.priority,
             conditions: rule.conditions,
             isActive: rule.isActive,
+            lastRecalculatedAt: rule.lastRecalculatedAt ?? null,
             overrides: overrides
               .filter((o: any) => o.ruleId === rule.id)
               .map((o: any) => ({
                 id: o.id,
                 categoryId: o.categoryId,
                 categoryPath: ctx.byId.has(o.categoryId) ? ctx.pathOf(ctx.byId.get(o.categoryId)!) : o.categoryId,
-                rate: roundPercent(o.rate),
+                discountType: normalizeDiscountType(o.discountType),
+                discountValue: roundPercent(o.discountValue ?? 0),
               })),
           }
         : null,
@@ -162,34 +168,50 @@ export async function updateBadge(
   return badge;
 }
 
+function normalizeDiscount(input: { discountType?: unknown; discountValue?: unknown }) {
+  const discountType: BadgeDiscountType = normalizeDiscountType(input.discountType);
+  const discountValue = assertPercent(input.discountValue, "Badge discount");
+  return { discountType, discountValue };
+}
+
 export async function setBadgeRule(
   badgeId: string,
-  input: { baseRate: number; mode?: "AUTOMATIC" | "MANUAL"; priority?: number; conditions?: any; isActive?: boolean },
+  input: {
+    discountType?: unknown;
+    discountValue: unknown;
+    mode?: "AUTOMATIC" | "MANUAL";
+    priority?: number;
+    conditions?: any;
+    isActive?: boolean;
+  },
   actorId?: string | null,
 ) {
   await badgeWithRule(badgeId);
-  const baseRate = assertPercent(input.baseRate, "Badge base rate");
+  const { discountType, discountValue } = normalizeDiscount(input);
   const existing = await db.badgeCommissionRule.findFirst({
     where: { badgeId },
     orderBy: [{ priority: "desc" }, { createdAt: "asc" }],
   });
   const data = {
     mode: input.mode === "AUTOMATIC" ? "AUTOMATIC" : "MANUAL",
-    baseRate,
+    discountType,
+    discountValue,
     priority: Number(input.priority) || 0,
     conditions: input.conditions ?? undefined,
     isActive: input.isActive ?? true,
   };
   const rule = existing
     ? await db.badgeCommissionRule.update({ where: { id: existing.id }, data })
-    : await db.badgeCommissionRule.create({ data: { badgeId, ...data } });
-  if (!existing || roundPercent(existing.baseRate) !== baseRate) {
+    : await db.badgeCommissionRule.create({ data: { badgeId, baseRate: 0, ...data } });
+  const oldValue = existing ? roundPercent(existing.discountValue ?? 0) : null;
+  if (!existing || oldValue !== discountValue || normalizeDiscountType(existing.discountType) !== discountType) {
     await recordRateChange({
       scope: "BADGE",
       badgeId,
-      oldRate: existing ? roundPercent(existing.baseRate) : null,
-      newRate: baseRate,
+      oldRate: oldValue,
+      newRate: discountValue,
       source: "MANUAL",
+      note: `${discountType} discount`,
       actorId,
     });
   }
@@ -199,30 +221,37 @@ export async function setBadgeRule(
 export async function setBadgeCategoryOverride(
   badgeId: string,
   categoryId: string,
-  rateInput: unknown,
+  input: { discountType?: unknown; discountValue?: unknown },
   actorId?: string | null,
 ) {
   const { rule } = await badgeWithRule(badgeId);
   if (!rule) throw new CommissionConfigError("Create the badge rule before adding category overrides");
   const ctx = await loadCategoryPaths();
   if (!ctx.byId.has(categoryId)) throw new CommissionConfigError("Category not found");
-  const rate = assertPercent(rateInput, "Badge category rate");
+  const { discountType, discountValue } = normalizeDiscount(input);
   const existing = await db.badgeCategoryOverride.findUnique({
     where: { ruleId_categoryId: { ruleId: rule.id, categoryId } },
   });
-  if (existing && roundPercent(existing.rate) === rate) return existing;
+  if (
+    existing &&
+    roundPercent(existing.discountValue ?? 0) === discountValue &&
+    normalizeDiscountType(existing.discountType) === discountType
+  ) {
+    return existing;
+  }
   const row = await db.badgeCategoryOverride.upsert({
     where: { ruleId_categoryId: { ruleId: rule.id, categoryId } },
-    create: { ruleId: rule.id, categoryId, rate },
-    update: { rate },
+    create: { ruleId: rule.id, categoryId, rate: 0, discountType, discountValue },
+    update: { discountType, discountValue },
   });
   await recordRateChange({
     scope: "BADGE_CATEGORY",
     badgeId,
     categoryId,
-    oldRate: existing ? roundPercent(existing.rate) : null,
-    newRate: rate,
+    oldRate: existing ? roundPercent(existing.discountValue ?? 0) : null,
+    newRate: discountValue,
     source: "MANUAL",
+    note: `${discountType} discount`,
     actorId,
   });
   return row;
@@ -240,10 +269,10 @@ export async function removeBadgeCategoryOverride(badgeId: string, categoryId: s
     scope: "BADGE_CATEGORY",
     badgeId,
     categoryId,
-    oldRate: roundPercent(existing.rate),
+    oldRate: roundPercent(existing.discountValue ?? 0),
     newRate: null,
     source: "MANUAL",
-    note: "Reset to base rate",
+    note: "Reset to badge default discount",
     actorId,
   });
   return { removed: true };
@@ -254,17 +283,19 @@ export async function assignBadge(
   vendorIds: string[],
   mode: "MANUAL" | "AUTO" = "MANUAL",
   actorId?: string | null,
+  validTo?: Date | null,
 ) {
   const badge = await db.vendorBadge.findUnique({ where: { id: badgeId } });
   if (!badge) throw new CommissionConfigError("Badge not found");
+  const expiry = validTo ?? null;
   let assigned = 0;
   for (const vendorId of vendorIds ?? []) {
     const vendor = await prisma.vendor.findUnique({ where: { id: vendorId }, select: { id: true } });
     if (!vendor) continue;
     await db.vendorBadgeAssignment.upsert({
       where: { vendorId },
-      create: { vendorId, badgeId, mode },
-      update: { badgeId, mode, validFrom: new Date(), validTo: null },
+      create: { vendorId, badgeId, mode, validTo: expiry },
+      update: { badgeId, mode, validFrom: new Date(), validTo: expiry },
     });
     assigned += 1;
   }
@@ -274,10 +305,40 @@ export async function assignBadge(
       entity: "VendorBadge",
       entityId: badgeId,
       userId: actorId ?? null,
-      newData: { vendorIds, mode, assigned },
+      newData: { vendorIds, mode, assigned, validTo: expiry },
     },
   });
   return { assigned };
+}
+
+export async function setBadgeAssignmentExpiry(
+  badgeId: string,
+  vendorId: string,
+  validTo: string | Date | null,
+  actorId?: string | null,
+) {
+  const existing = await db.vendorBadgeAssignment.findUnique({ where: { vendorId } });
+  if (!existing || existing.badgeId !== badgeId) {
+    throw new CommissionConfigError("Badge assignment not found for this vendor");
+  }
+  let expiry: Date | null = null;
+  if (validTo) {
+    const parsed = validTo instanceof Date ? validTo : new Date(validTo);
+    if (Number.isNaN(parsed.getTime())) throw new CommissionConfigError("Invalid expiry date");
+    expiry = parsed;
+  }
+  const row = await db.vendorBadgeAssignment.update({ where: { id: existing.id }, data: { validTo: expiry } });
+  await prisma.auditLog.create({
+    data: {
+      action: "BADGE_ASSIGNMENT_EXPIRY",
+      entity: "VendorBadge",
+      entityId: badgeId,
+      userId: actorId ?? null,
+      oldData: { validTo: existing.validTo ?? null },
+      newData: { vendorId, validTo: expiry },
+    },
+  });
+  return row;
 }
 
 export async function unassignBadge(vendorId: string, actorId?: string | null) {
@@ -323,6 +384,8 @@ export async function recalculateBadge(badgeId: string, actorId?: string | null)
   for (const assignment of toRemove) {
     await db.vendorBadgeAssignment.delete({ where: { id: assignment.id } });
   }
+  const recalculatedAt = new Date();
+  await db.badgeCommissionRule.update({ where: { id: rule.id }, data: { lastRecalculatedAt: recalculatedAt } });
   await prisma.auditLog.create({
     data: {
       action: "BADGE_RECALCULATE",
@@ -332,32 +395,89 @@ export async function recalculateBadge(badgeId: string, actorId?: string | null)
       newData: { eligible: eligible.length, added: eligible.filter((id) => !currentIds.has(id)).length, removed: toRemove.length },
     },
   });
-  return { eligible: eligible.length, added: eligible.filter((id) => !currentIds.has(id)).length, removed: toRemove.length };
+  return {
+    eligible: eligible.length,
+    added: eligible.filter((id) => !currentIds.has(id)).length,
+    removed: toRemove.length,
+    lastRecalculatedAt: recalculatedAt,
+  };
 }
 
-export async function badgeEligibilityPreview(badgeId: string) {
+/**
+ * Re-runs every active AUTOMATIC badge rule (daily scheduled job). Manual
+ * badges are never touched. Idempotent: a repeated tick changes nothing.
+ */
+export async function recalculateAutomaticBadges(actorId?: string | null) {
+  const rules = await db.badgeCommissionRule.findMany({ where: { isActive: true, mode: "AUTOMATIC" } });
+  const badgeIds = [...new Set((rules as any[]).map((rule) => rule.badgeId))];
+  const results: { badgeId: string; eligible: number; added: number; removed: number }[] = [];
+  for (const badgeId of badgeIds) {
+    // Re-read the winning rule for the badge (highest priority).
+    const { rule } = await badgeWithRule(String(badgeId));
+    if (!rule || !rule.isActive || rule.mode !== "AUTOMATIC") continue;
+    const result = await recalculateBadge(String(badgeId), actorId);
+    results.push({ badgeId: String(badgeId), eligible: result.eligible, added: result.added, removed: result.removed });
+  }
+  return results;
+}
+
+export async function badgeEligibilityPreview(
+  badgeId: string,
+  query: { page?: number; limit?: number; search?: string } = {},
+) {
   const { rule } = await badgeWithRule(badgeId);
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(200, Math.max(1, Number(query.limit) || 25));
+  const search = (typeof query.search === "string" ? query.search : "").trim().toLowerCase();
+  // Facts are computed for every vendor so the "qualify now" count covers the
+  // whole set; search narrows the returned rows only.
   const [vendors, assignments] = await Promise.all([
-    prisma.vendor.findMany({ select: { id: true, storeName: true } }),
+    prisma.vendor.findMany({ select: { id: true, storeName: true, email: true }, orderBy: { storeName: "asc" } }),
     db.vendorBadgeAssignment.findMany({ where: { badgeId } }),
   ]);
-  const assignmentByVendor = new Map<string, string>(assignments.map((a: any) => [a.vendorId, a.mode]));
+  const assignmentByVendor = new Map<string, any>(assignments.map((a: any) => [a.vendorId, a]));
+  const emailByVendor = new Map<string, string>(vendors.map((v: any) => [v.id, String(v.email ?? "")]));
   const rows = [];
-  for (const vendor of vendors.slice(0, 200)) {
+  for (const vendor of vendors) {
     const facts = await vendorEligibilityFacts(vendor.id);
+    const assignment = assignmentByVendor.get(vendor.id);
     rows.push({
       vendorId: vendor.id,
       storeName: vendor.storeName,
       ...facts,
       eligible: rule ? evaluateConditions(rule.conditions, facts) : false,
-      assigned: assignmentByVendor.has(vendor.id),
-      assignmentMode: assignmentByVendor.get(vendor.id) ?? null,
+      assigned: Boolean(assignment),
+      assignmentMode: assignment?.mode ?? null,
+      validTo: assignment?.validTo ?? null,
     });
   }
+  const eligibleCount = rows.filter((row) => row.eligible).length;
+  const matched = search
+    ? rows.filter(
+        (row) =>
+          row.storeName.toLowerCase().includes(search) ||
+          row.vendorId.toLowerCase().includes(search) ||
+          (emailByVendor.get(row.vendorId) ?? "").toLowerCase().includes(search),
+      )
+    : rows;
+  const total = matched.length;
   return {
-    rule: rule ? { baseRate: roundPercent(rule.baseRate), conditions: rule.conditions, mode: rule.mode } : null,
+    rule: rule
+      ? {
+          discountType: normalizeDiscountType(rule.discountType),
+          discountValue: roundPercent(rule.discountValue ?? 0),
+          conditions: rule.conditions,
+          mode: rule.mode,
+          lastRecalculatedAt: rule.lastRecalculatedAt ?? null,
+        }
+      : null,
     assignedCount: assignmentByVendor.size,
-    truncated: vendors.length > rows.length,
-    rows,
+    eligibleCount,
+    total,
+    page,
+    limit,
+    pages: Math.ceil(total / limit) || 0,
+    truncated: false,
+    rows: matched.slice((page - 1) * limit, (page - 1) * limit + limit),
   };
 }

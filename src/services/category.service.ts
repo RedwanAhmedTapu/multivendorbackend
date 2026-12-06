@@ -1,4 +1,5 @@
 import { prisma } from "../config/prisma.ts";
+import { publicProductWhere } from "../modules/product-module/utils/filter-builder.util.ts";
 
 export const CategoryService = {
   /**
@@ -7,8 +8,11 @@ export const CategoryService = {
    */
  async getAll() {
   // 1. Fetch ALL categories in a single query
+  // Product counts match what a shopper can see on a public listing.
+  // Additive field: `productCount` (own + descendants) on every node.
   const allCategories = await prisma.category.findMany({
     orderBy: { createdAt: 'asc' },
+    include: { _count: { select: { products: { where: publicProductWhere() } } } },
   });
 
   // 2. Fetch ALL category-attribute links in a single query
@@ -59,6 +63,14 @@ export const CategoryService = {
       }));
     }
   }
+
+  const rollUpCounts = (node: any): number => {
+    const own = Number(node._count?.products ?? 0);
+    delete node._count;
+    node.productCount = own + node.children.reduce((sum: number, child: any) => sum + rollUpCounts(child), 0);
+    return node.productCount;
+  };
+  roots.forEach(rollUpCounts);
 
   return roots;
 },
@@ -234,14 +246,19 @@ export const CategoryService = {
    * ✅ NEW: Get categories by tag
    */
   async getByTag(tag: string) {
-    return prisma.category.findMany({
+    const rows = await prisma.category.findMany({
       where: {
         tags: { has: tag },
       },
       include: {
         parent: true,
+        _count: { select: { products: { where: publicProductWhere() } } },
       },
     });
+    return rows.map(({ _count, ...category }: any) => ({
+      ...category,
+      productCount: Number(_count?.products ?? 0),
+    }));
   },
 
   /**

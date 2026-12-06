@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { themeController } from '../controllers/theme.controller.ts';
 import { homepageConfigController as homepageConfig } from '../controllers/homepage-config.controller.ts';
 import { productCardConfigController as productCard } from '../controllers/product-card-config.controller.ts';
+import { storefrontThemeController as storefrontTheme } from '../controllers/storefront-theme.controller.ts';
 import { themePaletteController as palettes } from '../controllers/theme-palette.controller.ts';
 import { VersionedSettingController } from '../controllers/versioned-setting.controller.ts';
 import { vendorThemePolicyService } from '../services/theme-vendor-policy.service.ts';
@@ -96,6 +97,19 @@ router.post('/product-card/draft/discard', ...adminOnly, productCard.discardDraf
 router.post('/product-card/draft/reset-defaults', ...adminOnly, productCard.resetDraftToDefaults.bind(productCard));
 router.post('/product-card/publish', ...adminOnly, productCard.publish.bind(productCard));
 router.post('/product-card/restore-previous', ...adminOnly, productCard.restorePrevious.bind(productCard));
+
+// ── Storefront theme / header layout (settings: storefront-theme.*)
+// Public: published config only (falls back to built-in defaults, so an
+// unconfigured storefront renders exactly as today). Everything else ADMIN
+// only — draft reads, writes and the nav-suggestion feed included.
+router.get('/storefront', storefrontTheme.getPublished.bind(storefrontTheme));
+router.get('/storefront/draft', ...adminOnly, storefrontTheme.getDraft.bind(storefrontTheme));
+router.put('/storefront/draft', ...adminOnly, storefrontTheme.saveDraft.bind(storefrontTheme));
+router.post('/storefront/draft/discard', ...adminOnly, storefrontTheme.discardDraft.bind(storefrontTheme));
+router.post('/storefront/draft/reset-defaults', ...adminOnly, storefrontTheme.resetDraftToDefaults.bind(storefrontTheme));
+router.post('/storefront/publish', ...adminOnly, storefrontTheme.publish.bind(storefrontTheme));
+router.post('/storefront/restore-previous', ...adminOnly, storefrontTheme.restorePrevious.bind(storefrontTheme));
+router.get('/storefront/nav-suggestions', ...adminOnly, storefrontTheme.navSuggestions.bind(storefrontTheme));
 
 // Create new theme
 router.post('/', ...adminOnly, themeController.createTheme.bind(themeController));

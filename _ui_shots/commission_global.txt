@@ -1,0 +1,236 @@
+URL: http://localhost:3000/admin-dashboard/commission?tab=global
+
+FinixMart
+ADMIN DASHBOARD
+Dashboard
+Account Security
+Vendors
+All Vendors
+Vendor Payouts
+Commission
+Performance
+Customers
+All Customers
+Customer Reviews
+Live Chat
+Employees
+My HR
+Orders
+All Orders
+Review Queue
+Payment Reconciliation
+Refunds
+Accounting
+Categories
+Categories
+Bulk Categories
+Add Brand
+Brand Management
+Products
+All Products
+Product Recommendations
+Locations
+Courier & Shipping
+Providers
+Credentials
+Location Sync
+Mapping
+Pickup Stores
+Offers & Coupons
+All Offers
+Add Offer
+Promotions & Programmes
+Email & SMS Campaigns
+Advertisements
+Subscriptions & Memberships
+Plans & Subscriptions
+Agents
+Settings
+Themes & Layouts
+Product Card Design
+Global Color Palette
+Content
+Banners
+Campaign
+Blogs
+FAQ
+RA
+Redwan Ahmed
+01951959919
+ADMIN
+Session Active
+Logout
+FinixMart
+/
+Admin
+/
+Settings
+/
+Commission
+Back to Settings
+Commission
+
+Platform rates in percent — global, per vendor and badge-wise. Every change is appended to history.
+
+Overview
+Global
+Vendor Specific
+Badge Wise
+Rate Checker
+
+GLOBAL DEFAULT RATE
+
+10%
+
+Edit
+History
+
+Used when no category, vendor or badge rule applies. Missing key refuses orders rather than charging 0%.
+
+Commission VAT
+same_as_line_tax
+Edit
+number = VAT %, or same_as_line_tax
+
+EXCEL RATES
+
+Template pre-fills every leaf category path. Upload is dry-run first — nothing is written until you confirm.
+
+Download template
+Upload file
+Category rates
+CATEGORY	PATH	CURRENT %	LAST CHANGE	HISTORY
+
+Beauty & Personal Care
+(2)
+	Beauty & Personal Care	
+—
+	—	
+History
+
+Books & Media
+(1)
+	Books & Media	
+—
+	—	
+History
+
+c23dbg2-cat
+	c23dbg2-cat	
+10%
+inherited
+	—	
+History
+
+c26amux2hn77-ca1
+	c26amux2hn77-ca1	
+10%
+inherited
+	—	
+History
+
+c26amux2hn77-ca2
+	c26amux2hn77-ca2	
+10%
+inherited
+	—	
+History
+
+c26amux2hn77-cb1
+	c26amux2hn77-cb1	
+10%
+inherited
+	—	
+History
+
+c26amux2hn77-cb2
+	c26amux2hn77-cb2	
+10%
+inherited
+	—	
+History
+
+c26amux2hn77-cc1
+	c26amux2hn77-cc1	
+10%
+inherited
+	—	
+History
+
+c26amux2hn77-ce1
+	c26amux2hn77-ce1	
+10%
+inherited
+	—	
+History
+
+c26amux2hn77-ce2
+	c26amux2hn77-ce2	
+10%
+inherited
+	—	
+History
+
+c26amux2hn77-cg1
+	c26amux2hn77-cg1	
+10%
+inherited
+	0 05 Dec 2026	
+History
+
+c26amux2hn77-cu1
+	c26amux2hn77-cu1	
+10%
+inherited
+	—	
+History
+
+c26amux2hn77-cu2
+	c26amux2hn77-cu2	
+10%
+inherited
+	—	
+History
+
+c26amux2hn77-cw1
+	c26amux2hn77-cw1	
+10%
+inherited
+	—	
+History
+
+Electronics
+(2)
+	Electronics	
+—
+	—	
+History
+
+Fashion
+(2)
+	Fashion	
+—
+	—	
+History
+
+Home & Kitchen
+(2)
+	Home & Kitchen	
+—
+	—	
+History
+
+Sports & Outdoors
+(2)
+	Sports & Outdoors	
+—
+	—	
+History
+
+Toys & Games
+(1)
+	Toys & Games	
+—
+	—	
+History
+Parent rows are read-only; leaves may inherit from the nearest ancestor. 69 categories

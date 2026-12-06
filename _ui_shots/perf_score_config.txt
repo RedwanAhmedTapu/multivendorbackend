@@ -1,0 +1,167 @@
+URL: http://localhost:3000/admin-dashboard/vendormanage/performance
+
+FinixMart
+ADMIN DASHBOARD
+Dashboard
+Account Security
+Vendors
+All Vendors
+Vendor Payouts
+Commission
+Performance
+Customers
+All Customers
+Customer Reviews
+Live Chat
+Employees
+My HR
+Orders
+All Orders
+Review Queue
+Payment Reconciliation
+Refunds
+Accounting
+Categories
+Categories
+Bulk Categories
+Add Brand
+Brand Management
+Products
+All Products
+Product Recommendations
+Locations
+Courier & Shipping
+Providers
+Credentials
+Location Sync
+Mapping
+Pickup Stores
+Offers & Coupons
+All Offers
+Add Offer
+Promotions & Programmes
+Email & SMS Campaigns
+Advertisements
+Subscriptions & Memberships
+Plans & Subscriptions
+Agents
+Settings
+Themes & Layouts
+Product Card Design
+Global Color Palette
+Content
+Banners
+Campaign
+Blogs
+FAQ
+RA
+Redwan Ahmed
+01951959919
+ADMIN
+Session Active
+Logout
+Vendor performance
+
+Grades and metrics come from the nightly snapshot — never a live aggregate. Scores are informational and are not wired into commission, payouts or badges.
+
+Shadow mode — admin only
+Refresh
+Scoreboard
+Expiry queue
+Score config
+
+AVERAGE SCORE
+
+0
+
+1 of 1 vendors scored
+
+NEEDS ATTENTION
+
+1
+
+At risk or still collecting data
+
+SNAPSHOT DAY
+
+18 Nov 2026
+
+Nightly job output — never a live aggregate
+
+NO COVERAGE VALUE
+
+0
+
+Rows written before coverage was tracked
+
+Grade distribution
+
+Click a grade to filter the vendor table
+
+0
+A · Excellent
+0
+B · Good
+0
+C · Needs work
+0
+D · Poor
+0
+At risk
+1
+Collecting data
+Coverage spread
+
+Share of score weight backed by real data
+
+1
+0–20
+0
+20–40
+0
+40–60
+0
+60–80
+0
+80–100
+Group averages
+
+Mean 0–100 group score, latest day
+
+Order(30%)
+No data
+Catalog(20%)
+No data
+Customer experience(15%)
+No data
+Sales(15%)
+No data
+Compliance(15%)
+0 · n=1
+Activity(5%)
+No data
+Vendor scoreboard
+
+One row per vendor on the latest snapshot day
+
+All grades
+Any KYC status
+Score: high → low
+STORE	SCORE	COVERAGE	ORDERS	PRODUCTS	FLAGS	KYC	
+
+1C
+1c14-v-1791126791002
+PENDING
+	
+0
+Collecting
+No change
+	
+15%
+	0	—	
+Catalog
+	Missing	
+
+1 vendor(s) on 18 Nov 2026
+
+20 / page

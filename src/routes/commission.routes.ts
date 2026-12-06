@@ -22,6 +22,8 @@ router.get("/categories", ...canRead, controller.getCategories);
 router.put("/categories/:categoryId", ...adminOnly, controller.setCategory);
 
 router.get("/vendors", ...canRead, controller.listVendors);
+router.get("/rate-check", ...canRead, controller.rateCheck);
+router.get("/vendors/:vendorId/rate-check", ...canRead, controller.rateCheckVendor);
 router.post("/vendors/bulk/preview", ...adminOnly, controller.bulkPreview);
 router.post("/vendors/bulk", ...adminOnly, controller.bulkApply);
 router.get("/vendors/:vendorId", ...canRead, controller.getVendor);
@@ -36,6 +38,7 @@ router.post("/excel/preview", ...adminOnly, controller.excelPreview);
 router.post("/excel/apply", ...adminOnly, controller.excelApply);
 
 router.get("/badges", ...canRead, controller.listBadges);
+router.get("/badges/:badgeId/rate-check", ...canRead, controller.rateCheckBadge);
 router.post("/badges", ...adminOnly, controller.createBadge);
 router.put("/badges/:badgeId", ...adminOnly, controller.updateBadge);
 router.put("/badges/:badgeId/rule", ...adminOnly, controller.setRule);
@@ -43,6 +46,7 @@ router.put("/badges/:badgeId/overrides", ...adminOnly, controller.setOverride);
 router.delete("/badges/:badgeId/overrides/:categoryId", ...adminOnly, controller.deleteOverride);
 router.post("/badges/:badgeId/assign", ...adminOnly, controller.assign);
 router.delete("/badges/:badgeId/assign/:vendorId", ...adminOnly, controller.unassign);
+router.put("/badges/:badgeId/assign/:vendorId", ...adminOnly, controller.setAssignmentExpiry);
 router.get("/badges/:badgeId/eligibility", ...canRead, controller.eligibility);
 router.post("/badges/:badgeId/recalculate", ...adminOnly, controller.recalculate);
 

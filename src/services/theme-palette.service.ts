@@ -19,7 +19,7 @@
 //     falls back to the built-in Neutral preset (== today's production CSS).
 import { Prisma } from '@prisma/client';
 import { prisma, prismaDirect } from '../config/prisma.ts';
-import { NEUTRAL_PRESET, PALETTE_PRESET_DEFAULTS } from '../constants/theme-palette.defaults.ts';
+import { NEUTRAL_PRESET, PALETTE_PRESET_DEFAULTS, presetIdFromName } from '../constants/theme-palette.defaults.ts';
 import {
   isValidColorValue,
   stripToWhitelistedTokens,
@@ -443,7 +443,14 @@ export async function restorePresetDefault(id: string, actor: Actor) {
     const row = await tx.themePalette.findUnique({ where: { id } });
     if (!row) throw new ThemePaletteError(404, 'NOT_FOUND', 'Palette not found.');
     if (row.kind !== 'PRESET') throw new ThemePaletteError(409, 'NOT_PRESET', 'Only built-in presets can be restored to defaults.');
-    const preset = PALETTE_PRESET_DEFAULTS.find((p) => p.name.toLowerCase() === row.name.toLowerCase());
+    // Match by alias, not raw name: rows seeded by the earlier catalog are
+    // named "Neutral"/"Emerald"/"Orange", while the current catalog uses the
+    // display names ("FinixMart Default Blue"/"Modern Green"/…). Without the
+    // alias map, restoring a legacy row would 404.
+    const presetId = presetIdFromName(row.name);
+    const preset = presetId
+      ? PALETTE_PRESET_DEFAULTS.find((p) => p.id === presetId)
+      : PALETTE_PRESET_DEFAULTS.find((p) => p.name.toLowerCase() === row.name.toLowerCase());
     if (!preset) throw new ThemePaletteError(404, 'PRESET_NOT_FOUND', `No built-in preset matches the name '${row.name}'.`);
     if (row.status === 'ARCHIVED') throw new ThemePaletteError(409, 'ARCHIVED', 'Archived palettes cannot be restored.');
 

@@ -16,6 +16,26 @@ import {
   isEncryptedSecret,
   isMaskedSecret,
 } from '../lib/courier/credential-cipher.ts';
+import {
+  ProviderAuthError,
+  ProviderProtocolError,
+  ProviderRateLimitError,
+  ProviderTemporaryError,
+} from '../modules/courier/providers/adapter.types.ts';
+import type { ProviderCallPriority } from '../modules/courier/rate-limit/rate-limit.types.ts';
+import {
+  runProviderCall,
+  withProviderPriority,
+} from '../modules/courier/rate-limit/rate-limit.service.ts';
+import {
+  getActiveEnvironment,
+  normalizeActiveEnvironment,
+  type ActiveEnvironment,
+} from '../modules/courier/active-environment.ts';
+import {
+  getCourierOrderEnvironment,
+  getOrderEnvironment,
+} from './order-environment.ts';
 
 const prisma = new PrismaClient();
 
@@ -37,6 +57,29 @@ export function courierLiveQuotesEnabled(env: NodeJS.ProcessEnv = process.env): 
   if (v === 'on' || v === 'true' || v === '1') return true;
   if (v === 'off' || v === 'false' || v === '0') return false;
   return env.NODE_ENV === 'production';
+}
+
+// ==================== ACTIVE ENVIRONMENT ====================
+/**
+ * The live courier environment for quotes, stored-rate lookups, warehouse
+ * pickup resolution, booking, pickup and tracking. Resolution (and its ≤5 s
+ * cache) lives in modules/courier/active-environment.ts:
+ *
+ *   COURIER_BOOKING_ENV=sandbox on the server → FORCED SANDBOX (rollout lock)
+ *   else stored courier.active_environment=PRODUCTION → PRODUCTION
+ *   else missing / invalid / unreadable → SANDBOX   (never PRODUCTION)
+ *
+ * There is deliberately no PRODUCTION default in any lookup: callers resolve
+ * this value (or receive it explicitly) and thread it through.
+ */
+export async function resolveCourierEnvironment(
+  environment?: ActiveEnvironment | string | null,
+): Promise<ActiveEnvironment> {
+  if (environment !== undefined && environment !== null) {
+    const normalized = normalizeActiveEnvironment(environment);
+    if (normalized) return normalized;
+  }
+  return (await getActiveEnvironment()).environment;
 }
 
 /** Thrown instead of calling a Pathao/RedX price API while live quotes are disabled. */
@@ -269,6 +312,9 @@ interface CourierSelectionCriteria {
    *  their pickup is a warehouse-specific provider store; without it those
    *  providers are not eligible (no fallback to a platform-level store). */
   warehouseId?: string;
+  /** Provider catalogue to quote against. When omitted the live active
+   *  environment is used — there is no PRODUCTION default. */
+  environment?: 'SANDBOX' | 'PRODUCTION';
 }
 
 interface CourierPricing {
@@ -403,6 +449,27 @@ function uniquePickups(pickups: QuotePickup[]): QuotePickup[] {
   return [...seen.values()];
 }
 
+/** Literal union used by the Pathao helpers (the Prisma `Environment` symbol is
+ *  imported as a value in this file, so it cannot double as a type here). */
+type CourierEnvironment = 'SANDBOX' | 'PRODUCTION';
+
+/** True when an Axios failure was the provider rejecting our token. */
+function isPathaoUnauthorized(error: any): boolean {
+  const status = error?.response?.status;
+  return status === 401 || status === 403;
+}
+
+/** Retry-After may be a number of seconds or an HTTP date. Returns milliseconds
+ *  or null when absent/unparseable. */
+function parseRetryAfterMs(value: unknown): number | null {
+  if (value == null) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
+  const at = Date.parse(String(value));
+  if (!Number.isNaN(at)) return Math.max(0, at - Date.now());
+  return null;
+}
+
 export class CourierService {
   private axiosInstance: AxiosInstance;
 
@@ -410,6 +477,24 @@ export class CourierService {
     this.axiosInstance = axios.create({
       timeout: 30000,
     });
+  }
+
+  /**
+   * Every courier network call under this class goes through the shared
+   * per-(provider, environment) limiter. `priority` defaults to the active
+   * call context (booking/sync/test) and finally to QUOTE.
+   */
+  private providerCall<T>(
+    courierProviderId: string,
+    environment: string,
+    label: string,
+    priority: ProviderCallPriority | undefined,
+    fn: () => Promise<T>
+  ): Promise<T> {
+    return runProviderCall(
+      { providerId: courierProviderId, environment, label, priority },
+      fn
+    );
   }
 
   // ==================== COURIER PROVIDER MANAGEMENT ====================
@@ -889,7 +974,7 @@ export class CourierService {
    */
   async getPlatformCourierCredentials(
     courierProviderId: string,
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
     const row = await prisma.courierCredential.findFirst({
       where: {
@@ -926,8 +1011,12 @@ export class CourierService {
     pickupAvailable?: boolean;
     isActive?: boolean;
     search?: string;
+    environment?: 'SANDBOX' | 'PRODUCTION';
   }) {
     const where: any = {};
+    if (filters?.environment) {
+      where.environment = filters.environment;
+    }
 
     if (filters?.courierProviderId) {
       where.courierProviderId = filters.courierProviderId;
@@ -996,18 +1085,23 @@ export class CourierService {
       homeDeliveryAvailable?: boolean;
       pickupAvailable?: boolean;
       rawData?: any;
-    }>
+    }>,
+    // Required: a caller must say which provider catalogue it is writing. There
+    // is no default — a missing environment is a compile error, never PRODUCTION.
+    environment: 'SANDBOX' | 'PRODUCTION'
   ) {
     const operations = areas.map((area) =>
       prisma.courierServicableAreas.upsert({
         where: {
-          courierProviderId_courierAreaId: {
+          courierProviderId_courierAreaId_environment: {
             courierProviderId,
             courierAreaId: area.courierAreaId,
+            environment,
           },
         },
         create: {
           courierProviderId,
+          environment,
           locationId: area.locationId,
           courierCityId: area.courierCityId,
           courierZoneId: area.courierZoneId,
@@ -1066,11 +1160,13 @@ export class CourierService {
     courierProviderId: string,
     locationId: string,
     purpose: 'pickup' | 'delivery' = 'delivery',
+    environment: ActiveEnvironment,
   ) {
     return await prisma.courierServicableAreas.findFirst({
       where: {
         courierProviderId,
         locationId,
+        environment,
         ...(purpose === 'pickup' ? { pickupAvailable: true } : { homeDeliveryAvailable: true }),
         isActive: true,
       },
@@ -1081,8 +1177,12 @@ export class CourierService {
   /** Pickup-side provider area of an internal location (same deterministic
    *  choice as the quote path) — used to derive a new warehouse store's
    *  provider city/zone/area from the warehouse's location. */
-  async getPickupServiceableArea(courierProviderId: string, locationId: string) {
-    return this.getCourierServiceableArea(courierProviderId, locationId, 'pickup');
+  async getPickupServiceableArea(
+    courierProviderId: string,
+    locationId: string,
+    environment: ActiveEnvironment,
+  ) {
+    return this.getCourierServiceableArea(courierProviderId, locationId, 'pickup', environment);
   }
 
   /**
@@ -1097,7 +1197,7 @@ export class CourierService {
     courierProviderId: string,
     courierName: string,
     warehouseId: string | null | undefined,
-    environment: 'SANDBOX' | 'PRODUCTION' = 'PRODUCTION'
+    environment: ActiveEnvironment
   ): Promise<ResolvedWarehousePickup> {
     if (!warehouseId) {
       throw new Error(`${courierName} requires a warehouse-specific pickup store; no pickup warehouse was given`);
@@ -1134,8 +1234,16 @@ export class CourierService {
   async selectBestCourier(
     criteria: CourierSelectionCriteria
   ): Promise<{ courierProviderId: string; courierName: string; pricing: CourierPricing }> {
-    const { vendorWarehouseLocationId, customerDeliveryLocationId, orderWeight, codAmount, warehouseId } =
-      criteria;
+    const {
+      vendorWarehouseLocationId,
+      customerDeliveryLocationId,
+      orderWeight,
+      codAmount,
+      warehouseId,
+      environment: requestedEnvironment,
+    } = criteria;
+    // The live environment unless the caller pins one. Never PRODUCTION by default.
+    const environment = await resolveCourierEnvironment(requestedEnvironment);
 
     // Get all active courier providers
     const courierProviders = await prisma.courierProviders.findMany({
@@ -1161,6 +1269,10 @@ export class CourierService {
       try {
         let pricing: CourierPricing | null = null;
 
+        // Steadfast has no sandbox endpoint: a forced-sandbox booking must never
+        // select it (booking refuses it defensively as well).
+        if (environment === 'SANDBOX' && provider.name === 'Steadfast') continue;
+
         if (provider.name === 'Pathao') {
           pricing = await this.getPathaoPricing(
             provider.id,
@@ -1168,7 +1280,9 @@ export class CourierService {
             customerDeliveryLocationId,
             orderWeight,
             codAmount,
-            warehouseId
+            warehouseId,
+            undefined,
+            environment
           );
         } else if (provider.name === 'RedX') {
           pricing = await this.getRedXPricing(
@@ -1177,7 +1291,9 @@ export class CourierService {
             customerDeliveryLocationId,
             orderWeight,
             codAmount,
-            warehouseId
+            warehouseId,
+            undefined,
+            environment
           );
         } else if (provider.name === 'Steadfast') {
           pricing = await this.getSteadfastPricing(
@@ -1241,8 +1357,10 @@ export class CourierService {
   async getLowestStoredDeliveryCharge(
     pickupWarehouses: QuotePickup[],
     deliveryLocationId: string,
-    weight: number
+    weight: number,
+    environment?: ActiveEnvironment | string | null,
   ): Promise<{ charge: number; courierProviderId: string; courierName: string }> {
+    const activeEnvironment = await resolveCourierEnvironment(environment);
     const now = new Date();
     const pickups = uniquePickups(pickupWarehouses);
     const providers = await prisma.courierProviders.findMany({
@@ -1262,7 +1380,7 @@ export class CourierService {
         // warehouse would be a price for a shipment that cannot be created.
         if (isWarehousePickupProvider(provider.name)) {
           try {
-            await this.resolveWarehousePickup(provider.id, provider.name, warehouseId);
+            await this.resolveWarehousePickup(provider.id, provider.name, warehouseId, activeEnvironment);
           } catch (error) {
             console.warn(`[stored-rate] ${provider.name} skipped for warehouse ${warehouseId}:`, (error as Error).message);
             continue;
@@ -1440,11 +1558,13 @@ export class CourierService {
   async getLowestLiveDeliveryCharge(
     pickupWarehouses: QuotePickup[],
     deliveryLocationId: string,
-    weight: number
+    weight: number,
+    environment?: ActiveEnvironment | string | null,
   ): Promise<{
     charge: number; courierProviderId: string; courierName: string;
     source: "CACHE" | "LIVE" | "MANUAL";
   }> {
+    const activeEnvironment = await resolveCourierEnvironment(environment);
     const pickups = uniquePickups(pickupWarehouses);
     const providers = await prisma.courierProviders.findMany({
       where: { isActive: true },
@@ -1466,7 +1586,7 @@ export class CourierService {
         let pickup: ResolvedWarehousePickup | undefined;
         if (isWarehousePickupProvider(provider.name)) {
           try {
-            pickup = await this.resolveWarehousePickup(provider.id, provider.name, warehouseId);
+            pickup = await this.resolveWarehousePickup(provider.id, provider.name, warehouseId, activeEnvironment);
           } catch (error) {
             console.error(`Failed to get quote from ${provider.name}:`, (error as Error).message);
             continue;
@@ -1525,9 +1645,9 @@ export class CourierService {
         try {
           let quote: CourierPricing | null = null;
           if (provider.name === "Pathao") {
-            quote = await this.getPathaoPricing(provider.id, pickupLocationId, deliveryLocationId, weight, 0, warehouseId, pickup);
+            quote = await this.getPathaoPricing(provider.id, pickupLocationId, deliveryLocationId, weight, 0, warehouseId, pickup, activeEnvironment);
           } else if (provider.name === "RedX") {
-            quote = await this.getRedXPricing(provider.id, pickupLocationId, deliveryLocationId, weight, 0, warehouseId, pickup);
+            quote = await this.getRedXPricing(provider.id, pickupLocationId, deliveryLocationId, weight, 0, warehouseId, pickup, activeEnvironment);
           } else if (provider.name === "Steadfast") {
             quote = await this.getSteadfastPricing(provider.id, pickupLocationId, deliveryLocationId, weight, 0);
           }
@@ -1575,14 +1695,18 @@ export class CourierService {
   async getLowestDeliveryQuote(
     pickupWarehouses: QuotePickup[],
     deliveryLocationId: string,
-    weight: number
+    weight: number,
+    environment?: ActiveEnvironment | string | null,
   ): Promise<{ charge: number; courierProviderId: string; courierName: string }> {
+    // Resolve ONCE so the live attempt and the stored-rate fallback price the
+    // same route against the same environment.
+    const activeEnvironment = await resolveCourierEnvironment(environment);
     try {
-      return await this.getLowestLiveDeliveryCharge(pickupWarehouses, deliveryLocationId, weight);
+      return await this.getLowestLiveDeliveryCharge(pickupWarehouses, deliveryLocationId, weight, activeEnvironment);
     } catch (err: any) {
       if (/No courier available for this delivery route/.test(err?.message ?? "")) {
         // explicit manual business fallback (never overrides live quotes)
-        return this.getLowestStoredDeliveryCharge(pickupWarehouses, deliveryLocationId, weight);
+        return this.getLowestStoredDeliveryCharge(pickupWarehouses, deliveryLocationId, weight, activeEnvironment);
       }
       throw err;
     }
@@ -1598,15 +1722,18 @@ export class CourierService {
     weight: number,
     codAmount: number,
     warehouseId?: string,
-    resolvedPickup?: ResolvedWarehousePickup
+    resolvedPickup?: ResolvedWarehousePickup,
+    environment?: ActiveEnvironment | string | null
   ): Promise<CourierPricing> {
     // Safety switch (COURIER_LIVE_QUOTES): never call the Pathao price API while disabled.
     if (!courierLiveQuotesEnabled()) throw new LiveCourierQuotesDisabledError('Pathao');
-    const pickupArea = await this.getCourierServiceableArea(courierProviderId, pickupLocationId, 'pickup');
+    const activeEnvironment = await resolveCourierEnvironment(environment);
+    const pickupArea = await this.getCourierServiceableArea(courierProviderId, pickupLocationId, 'pickup', activeEnvironment);
     const deliveryArea = await this.getCourierServiceableArea(
       courierProviderId,
       deliveryLocationId,
-      'delivery'
+      'delivery',
+      activeEnvironment
     );
 
     if (!pickupArea || !deliveryArea) {
@@ -1615,7 +1742,7 @@ export class CourierService {
 
     // The warehouse's own Pathao store (WarehouseCourierPickup) — the same
     // store booking will use. No fallback to CourierCredential.storeId.
-    const pickup = resolvedPickup ?? (await this.resolveWarehousePickup(courierProviderId, 'Pathao', warehouseId));
+    const pickup = resolvedPickup ?? (await this.resolveWarehousePickup(courierProviderId, 'Pathao', warehouseId, activeEnvironment));
 
     const priceData = {
       store_id: parseInt(pickup.mapping.providerStoreId),
@@ -1628,7 +1755,7 @@ export class CourierService {
 
     // Priced with the credential the store mapping was resolved for — never a
     // different account (the call refuses if the platform credential changed).
-    const priceResponse = await this.pathaoCalculatePrice(courierProviderId, priceData, 'PRODUCTION', pickup.credentialId);
+    const priceResponse = await this.pathaoCalculatePrice(courierProviderId, priceData, environment, pickup.credentialId);
 
     const rawDeliveryFee = priceResponse?.data?.delivery_fee;
     if (!isValidCourierDeliveryCharge(rawDeliveryFee)) {
@@ -1663,15 +1790,18 @@ export class CourierService {
     weight: number,
     codAmount: number,
     warehouseId?: string,
-    resolvedPickup?: ResolvedWarehousePickup
+    resolvedPickup?: ResolvedWarehousePickup,
+    environment?: ActiveEnvironment | string | null
   ): Promise<CourierPricing> {
     // Safety switch (COURIER_LIVE_QUOTES): never call the RedX price API while disabled.
     if (!courierLiveQuotesEnabled()) throw new LiveCourierQuotesDisabledError('RedX');
-    const pickupArea = await this.getCourierServiceableArea(courierProviderId, pickupLocationId, 'pickup');
+    const activeEnvironment = await resolveCourierEnvironment(environment);
+    const pickupArea = await this.getCourierServiceableArea(courierProviderId, pickupLocationId, 'pickup', activeEnvironment);
     const deliveryArea = await this.getCourierServiceableArea(
       courierProviderId,
       deliveryLocationId,
-      'delivery'
+      'delivery',
+      activeEnvironment
     );
 
     if (!pickupArea || !deliveryArea) {
@@ -1681,7 +1811,7 @@ export class CourierService {
     // The warehouse's own RedX pickup store (WarehouseCourierPickup): quote with
     // THAT store's area so quote and booking (pickup_store_id) refer to the
     // same pickup — never pickup_stores[0].
-    const pickup = resolvedPickup ?? (await this.resolveWarehousePickup(courierProviderId, 'RedX', warehouseId));
+    const pickup = resolvedPickup ?? (await this.resolveWarehousePickup(courierProviderId, 'RedX', warehouseId, activeEnvironment));
 
     const chargeData = {
       delivery_area_id: parseInt(deliveryArea.courierAreaId),
@@ -1690,7 +1820,7 @@ export class CourierService {
       weight,
     };
 
-    const chargeResponse = await this.redxCalculateCharge(courierProviderId, chargeData, 'PRODUCTION', pickup.credentialId);
+    const chargeResponse = await this.redxCalculateCharge(courierProviderId, chargeData, activeEnvironment, pickup.credentialId);
 
     const rawDeliveryCharge = chargeResponse?.deliveryCharge;
     if (!isValidCourierDeliveryCharge(rawDeliveryCharge)) {
@@ -1794,12 +1924,158 @@ export class CourierService {
 
   // ==================== PATHAO INTEGRATION ====================
 
+  /** The base URL for this credential's environment, failing loudly when the
+   *  provider row has not been configured with one. */
+  private pathaoBaseUrl(credentials: any, environment: CourierEnvironment): string {
+    const baseUrl =
+      environment === 'SANDBOX'
+        ? credentials?.courier_providers?.sandboxBaseUrl
+        : credentials?.courier_providers?.productionBaseUrl;
+    if (!baseUrl) {
+      throw new ProviderAuthError(
+        `Pathao ${environment.toLowerCase()} base URL is not configured`
+      );
+    }
+    return baseUrl;
+  }
+
+  /** A cached token is usable only while it is present AND its recorded expiry
+   *  is still more than five minutes away. Provider-side revocation is not
+   *  visible here — that is what the 401 retry below is for. */
+  private isPathaoTokenFresh(credentials: any): boolean {
+    if (typeof credentials?.accessToken !== 'string' || credentials.accessToken.length === 0) {
+      return false;
+    }
+    if (!credentials?.tokenExpiresAt) return false;
+    const expiresAt = new Date(credentials.tokenExpiresAt).getTime();
+    if (!Number.isFinite(expiresAt)) return false;
+    return expiresAt > Date.now() + 5 * 60_000;
+  }
+
+  /** Obtain a brand-new access token. A refresh token can be revoked
+   *  independently of the access token, so a rejected refresh always falls
+   *  back to the username/password grant. Each grant targets the credential
+   *  row for `environment`, so a SANDBOX token is never reused for PRODUCTION. */
+  private async loginPathao(
+    courierProviderId: string,
+    environment: CourierEnvironment
+  ): Promise<string> {
+    const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
+    if (!credentials) {
+      throw new ProviderAuthError(
+        `No active Pathao ${environment} credentials are configured`
+      );
+    }
+
+    if (credentials.refreshToken) {
+      try {
+        const refreshed = await this.pathaoRefreshToken(courierProviderId, environment);
+        if (refreshed?.access_token) return refreshed.access_token;
+      } catch {
+        // Refresh token rejected/expired — fall through to a fresh login.
+      }
+    }
+
+    const issued = await this.pathaoIssueToken(courierProviderId, environment);
+    if (!issued?.access_token) {
+      throw new ProviderProtocolError(
+        `Pathao ${environment} login response was missing the access token`
+      );
+    }
+    return issued.access_token;
+  }
+
+  /** Turn an Axios failure into one of the runner's typed errors so the sync
+   *  engine retries the right things: 429 → rate limit, 5xx/timeouts → temporary,
+   *  auth → auth (not retryable), everything else → protocol.
+   *
+   *  `kind: 'token'` widens the auth statuses: the OAuth token endpoint reports
+   *  bad client credentials as 400/422 (OAuth `invalid_client`), not just
+   *  401/403. Treating those as protocol errors mislabelled a wrong password as
+   *  a response-shape problem. */
+  private mapPathaoError(error: any, label: string, kind: 'token' | 'api' = 'api'): Error {
+    const status = error?.response?.status;
+    const authStatuses = kind === 'token' ? [400, 401, 403, 422] : [401, 403];
+    if (typeof status === 'number' && authStatuses.includes(status)) {
+      return new ProviderAuthError(
+        `Pathao rejected the ${label} request with status ${status} — check the saved credentials`
+      );
+    }
+    if (status === 429) {
+      const retryAfterMs = parseRetryAfterMs(error?.response?.headers?.['retry-after']);
+      return new ProviderRateLimitError(
+        `Pathao rate limit hit during ${label}`,
+        retryAfterMs ?? 1000
+      );
+    }
+    const transientCodes = new Set([
+      'ECONNABORTED',
+      'ETIMEDOUT',
+      'ECONNRESET',
+      'ENOTFOUND',
+      'EAI_AGAIN',
+    ]);
+    if (!status || status >= 500 || transientCodes.has(error?.code)) {
+      return new ProviderTemporaryError(
+        `Pathao ${label} failed transiently: ${error?.message ?? 'network error'}`
+      );
+    }
+    return new ProviderProtocolError(
+      `Pathao ${label} failed with status ${status}: ${error?.message ?? 'unknown error'}`
+    );
+  }
+
+  /**
+   * One authenticated Pathao call with a single re-login retry on 401/403.
+   *
+   * Root cause this exists for: a cached token whose recorded expiry is in the
+   * future can still have been revoked provider-side. The old code trusted it
+   * unconditionally, so every call 401'd until an admin manually refreshed.
+   * Now a rejected token is discarded, a fresh login is obtained and the call
+   * is retried exactly once — bad credentials still fail immediately.
+   */
+  private async pathaoAuthedRequest(
+    courierProviderId: string,
+    environment: CourierEnvironment,
+    label: string,
+    send: (accessToken: string, baseUrl: string) => Promise<{ data: any }>
+  ): Promise<any> {
+    const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
+    if (!credentials) {
+      throw new ProviderAuthError(
+        `No active Pathao ${environment} credentials are configured`
+      );
+    }
+    const baseUrl = this.pathaoBaseUrl(credentials, environment);
+
+    let accessToken = await this.getValidPathaoToken(courierProviderId, environment);
+    try {
+      return (
+        await this.providerCall(courierProviderId, environment, label, undefined, () =>
+          send(accessToken, baseUrl)
+        )
+      ).data;
+    } catch (error: any) {
+      if (!isPathaoUnauthorized(error)) throw this.mapPathaoError(error, label);
+      accessToken = await this.loginPathao(courierProviderId, environment);
+      try {
+        return (
+          await this.providerCall(courierProviderId, environment, label, undefined, () =>
+            send(accessToken, baseUrl)
+          )
+        ).data;
+      } catch (retryError: any) {
+        throw this.mapPathaoError(retryError, label);
+      }
+    }
+  }
+
   /**
    * Issue access token for Pathao
    */
   async pathaoIssueToken(
     courierProviderId: string,
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ): Promise<PathaoTokenResponse> {
     const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
 
@@ -1812,41 +2088,55 @@ export class CourierService {
         ? credentials.courier_providers.sandboxBaseUrl
         : credentials.courier_providers.productionBaseUrl;
 
+    let payload: PathaoTokenResponse;
     try {
-      const response = await this.axiosInstance.post<PathaoTokenResponse>(
-        `${baseUrl}/aladdin/api/v1/issue-token`,
-        {
-          client_id: credentials.clientId,
-          client_secret: credentials.clientSecret,
-          grant_type: 'password',
-          username: credentials.username,
-          password: credentials.password,
-        },
-        {
-          headers: {
-            'Content-Type': 'application/json',
-          },
-        }
+      const response = await this.providerCall(
+        courierProviderId,
+        environment,
+        'token issue',
+        undefined,
+        () =>
+          this.axiosInstance.post<PathaoTokenResponse>(
+            `${baseUrl}/aladdin/api/v1/issue-token`,
+            {
+              client_id: credentials.clientId,
+              client_secret: credentials.clientSecret,
+              grant_type: 'password',
+              username: credentials.username,
+              password: credentials.password,
+            },
+            {
+              headers: {
+                'Content-Type': 'application/json',
+              },
+            }
+          )
       );
-
-      const expiresAt = new Date();
-      expiresAt.setSeconds(expiresAt.getSeconds() + response.data.expires_in);
-
-      await this.updatePlatformCourierCredentials(credentials.id, {
-        accessToken: response.data.access_token,
-        refreshToken: response.data.refresh_token,
-        tokenExpiresAt: expiresAt,
-      });
-
-      return response.data;
+      payload = response.data;
     } catch (error: any) {
-      console.error('Pathao issue-token error body:', error.response?.data ?? error.message);
-      throw new Error(
-        `Pathao token issue failed: ${
-          error.response?.data ? JSON.stringify(error.response.data) : error.message
-        }`
+      // Never echo the response body: an auth failure can echo identifiers.
+      throw this.mapPathaoError(error, 'token issue', 'token');
+    }
+
+    // A 2xx that carries no token is a response-shape problem, never an auth one.
+    if (!payload || typeof payload.access_token !== 'string' || payload.access_token.length === 0) {
+      throw new ProviderProtocolError(
+        'Pathao token issue response was missing the access_token field'
       );
     }
+
+    const expiresIn = Number(payload.expires_in);
+    const expiresAt = new Date(
+      Date.now() + (Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 0) * 1000
+    );
+
+    await this.updatePlatformCourierCredentials(credentials.id, {
+      accessToken: payload.access_token,
+      refreshToken: payload.refresh_token,
+      tokenExpiresAt: expiresAt,
+    });
+
+    return payload;
   }
 
   /**
@@ -1854,7 +2144,7 @@ export class CourierService {
    */
   async pathaoRefreshToken(
     courierProviderId: string,
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ): Promise<PathaoTokenResponse> {
     const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
 
@@ -1867,40 +2157,53 @@ export class CourierService {
         ? credentials.courier_providers.sandboxBaseUrl
         : credentials.courier_providers.productionBaseUrl;
 
+    let payload: PathaoTokenResponse;
     try {
-      const response = await this.axiosInstance.post<PathaoTokenResponse>(
-        `${baseUrl}/aladdin/api/v1/issue-token`,
-        {
-          client_id: credentials.clientId,
-          client_secret: credentials.clientSecret,
-          grant_type: 'refresh_token',
-          refresh_token: credentials.refreshToken,
-        },
-        {
-          headers: {
-            'Content-Type': 'application/json',
-          },
-        }
+      const response = await this.providerCall(
+        courierProviderId,
+        environment,
+        'token refresh',
+        undefined,
+        () =>
+          this.axiosInstance.post<PathaoTokenResponse>(
+            `${baseUrl}/aladdin/api/v1/issue-token`,
+            {
+              client_id: credentials.clientId,
+              client_secret: credentials.clientSecret,
+              grant_type: 'refresh_token',
+              refresh_token: credentials.refreshToken,
+            },
+            {
+              headers: {
+                'Content-Type': 'application/json',
+              },
+            }
+          )
       );
-
-      const expiresAt = new Date();
-      expiresAt.setSeconds(expiresAt.getSeconds() + response.data.expires_in);
-
-      await this.updatePlatformCourierCredentials(credentials.id, {
-        accessToken: response.data.access_token,
-        refreshToken: response.data.refresh_token,
-        tokenExpiresAt: expiresAt,
-      });
-
-      return response.data;
+      payload = response.data;
     } catch (error: any) {
-      console.error('Pathao refresh-token error body:', error.response?.data ?? error.message);
-      throw new Error(
-        `Pathao token refresh failed: ${
-          error.response?.data ? JSON.stringify(error.response.data) : error.message
-        }`
+      // Never echo the response body: an auth failure can echo identifiers.
+      throw this.mapPathaoError(error, 'token refresh', 'token');
+    }
+
+    if (!payload || typeof payload.access_token !== 'string' || payload.access_token.length === 0) {
+      throw new ProviderProtocolError(
+        'Pathao token refresh response was missing the access_token field'
       );
     }
+
+    const expiresIn = Number(payload.expires_in);
+    const expiresAt = new Date(
+      Date.now() + (Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 0) * 1000
+    );
+
+    await this.updatePlatformCourierCredentials(credentials.id, {
+      accessToken: payload.access_token,
+      refreshToken: payload.refresh_token,
+      tokenExpiresAt: expiresAt,
+    });
+
+    return payload;
   }
 
   /**
@@ -1908,29 +2211,24 @@ export class CourierService {
    */
   async getValidPathaoToken(
     courierProviderId: string,
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ): Promise<string> {
     const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
 
     if (!credentials) {
-      throw new Error('Platform courier credentials not found');
+      throw new ProviderAuthError(
+        `No active Pathao ${environment} credentials are configured`
+      );
     }
 
-    const now = new Date();
-    const expiryBuffer = new Date(now.getTime() + 5 * 60000);
-
-    if (
-      !credentials.accessToken ||
-      !credentials.tokenExpiresAt ||
-      credentials.tokenExpiresAt <= expiryBuffer
-    ) {
-      const tokenResponse = credentials.refreshToken
-        ? await this.pathaoRefreshToken(courierProviderId, environment)
-        : await this.pathaoIssueToken(courierProviderId, environment);
-      return tokenResponse.access_token;
+    // Only a token whose recorded expiry is still comfortably in the future is
+    // trusted. A token that Pathao revoked early is caught by the 401 retry in
+    // pathaoAuthedRequest, which calls loginPathao() to force a re-auth.
+    if (this.isPathaoTokenFresh(credentials) && credentials.accessToken) {
+      return credentials.accessToken;
     }
 
-    return credentials.accessToken;
+    return this.loginPathao(courierProviderId, environment);
   }
 
   /**
@@ -1938,29 +2236,16 @@ export class CourierService {
    */
   async pathaoGetCities(
     courierProviderId: string,
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
-    const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
-    if (!credentials) throw new Error('Platform courier credentials not found');
-
-    const accessToken = await this.getValidPathaoToken(courierProviderId, environment);
-    const baseUrl =
-      environment === 'SANDBOX'
-        ? credentials.courier_providers.sandboxBaseUrl
-        : credentials.courier_providers.productionBaseUrl;
-
-    try {
-      const response = await this.axiosInstance.get(`${baseUrl}/aladdin/api/v1/city-list`, {
+    return this.pathaoAuthedRequest(courierProviderId, environment, 'city list', (accessToken, baseUrl) =>
+      this.axiosInstance.get(`${baseUrl}/aladdin/api/v1/city-list`, {
         headers: {
           'Content-Type': 'application/json; charset=UTF-8',
           Authorization: `Bearer ${accessToken}`,
         },
-      });
-
-      return response.data;
-    } catch (error: any) {
-      throw new Error(`Pathao get cities failed: ${error.message}`);
-    }
+      })
+    );
   }
 
   /**
@@ -1969,32 +2254,16 @@ export class CourierService {
   async pathaoGetZones(
     courierProviderId: string,
     cityId: number,
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
-    const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
-    if (!credentials) throw new Error('Platform courier credentials not found');
-
-    const accessToken = await this.getValidPathaoToken(courierProviderId, environment);
-    const baseUrl =
-      environment === 'SANDBOX'
-        ? credentials.courier_providers.sandboxBaseUrl
-        : credentials.courier_providers.productionBaseUrl;
-
-    try {
-      const response = await this.axiosInstance.get(
-        `${baseUrl}/aladdin/api/v1/cities/${cityId}/zone-list`,
-        {
-          headers: {
-            'Content-Type': 'application/json; charset=UTF-8',
-            Authorization: `Bearer ${accessToken}`,
-          },
-        }
-      );
-
-      return response.data;
-    } catch (error: any) {
-      throw new Error(`Pathao get zones failed: ${error.message}`);
-    }
+    return this.pathaoAuthedRequest(courierProviderId, environment, 'zone list', (accessToken, baseUrl) =>
+      this.axiosInstance.get(`${baseUrl}/aladdin/api/v1/cities/${cityId}/zone-list`, {
+        headers: {
+          'Content-Type': 'application/json; charset=UTF-8',
+          Authorization: `Bearer ${accessToken}`,
+        },
+      })
+    );
   }
 
   /**
@@ -2003,32 +2272,16 @@ export class CourierService {
   async pathaoGetAreas(
     courierProviderId: string,
     zoneId: number,
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
-    const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
-    if (!credentials) throw new Error('Platform courier credentials not found');
-
-    const accessToken = await this.getValidPathaoToken(courierProviderId, environment);
-    const baseUrl =
-      environment === 'SANDBOX'
-        ? credentials.courier_providers.sandboxBaseUrl
-        : credentials.courier_providers.productionBaseUrl;
-
-    try {
-      const response = await this.axiosInstance.get(
-        `${baseUrl}/aladdin/api/v1/zones/${zoneId}/area-list`,
-        {
-          headers: {
-            'Content-Type': 'application/json; charset=UTF-8',
-            Authorization: `Bearer ${accessToken}`,
-          },
-        }
-      );
-
-      return response.data;
-    } catch (error: any) {
-      throw new Error(`Pathao get areas failed: ${error.message}`);
-    }
+    return this.pathaoAuthedRequest(courierProviderId, environment, 'area list', (accessToken, baseUrl) =>
+      this.axiosInstance.get(`${baseUrl}/aladdin/api/v1/zones/${zoneId}/area-list`, {
+        headers: {
+          'Content-Type': 'application/json; charset=UTF-8',
+          Authorization: `Bearer ${accessToken}`,
+        },
+      })
+    );
   }
 
   /**
@@ -2036,29 +2289,16 @@ export class CourierService {
    */
   async pathaoGetStores(
     courierProviderId: string,
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
-    const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
-    if (!credentials) throw new Error('Platform courier credentials not found');
-
-    const accessToken = await this.getValidPathaoToken(courierProviderId, environment);
-    const baseUrl =
-      environment === 'SANDBOX'
-        ? credentials.courier_providers.sandboxBaseUrl
-        : credentials.courier_providers.productionBaseUrl;
-
-    try {
-      const response = await this.axiosInstance.get(`${baseUrl}/aladdin/api/v1/stores`, {
+    return this.pathaoAuthedRequest(courierProviderId, environment, 'store list', (accessToken, baseUrl) =>
+      this.axiosInstance.get(`${baseUrl}/aladdin/api/v1/stores`, {
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${accessToken}`,
         },
-      });
-
-      return response.data;
-    } catch (error: any) {
-      throw new Error(`Pathao get stores failed: ${error.message}`);
-    }
+      })
+    );
   }
 
   /**
@@ -2076,33 +2316,16 @@ export class CourierService {
       zone_id: number;
       area_id: number;
     },
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
-    const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
-    if (!credentials) throw new Error('Platform courier credentials not found');
-
-    const accessToken = await this.getValidPathaoToken(courierProviderId, environment);
-    const baseUrl =
-      environment === 'SANDBOX'
-        ? credentials.courier_providers.sandboxBaseUrl
-        : credentials.courier_providers.productionBaseUrl;
-
-    try {
-      const response = await this.axiosInstance.post(
-        `${baseUrl}/aladdin/api/v1/stores`,
-        storeData,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-          },
-        }
-      );
-
-      return response.data;
-    } catch (error: any) {
-      throw new Error(`Pathao store creation failed: ${error.message}`);
-    }
+    return this.pathaoAuthedRequest(courierProviderId, environment, 'store creation', (accessToken, baseUrl) =>
+      this.axiosInstance.post(`${baseUrl}/aladdin/api/v1/stores`, storeData, {
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+      })
+    );
   }
 
   /**
@@ -2118,7 +2341,7 @@ export class CourierService {
       recipient_city: number;
       recipient_zone: number;
     },
-    environment: Environment = 'PRODUCTION',
+    environment: Environment,
     /** When set, the price must be calculated on exactly this credential. */
     expectedCredentialId?: string
   ) {
@@ -2128,19 +2351,17 @@ export class CourierService {
     const outgoingPriceData = { ...priceData, item_weight: toPathaoItemWeightKg(priceData.item_weight) };
 
     const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
-    if (!credentials) throw new Error('Platform courier credentials not found');
+    if (!credentials) {
+      throw new ProviderAuthError(
+        `No active Pathao ${environment} credentials are configured`
+      );
+    }
     if (expectedCredentialId && credentials.id !== expectedCredentialId) {
       throw new Error('Pathao platform credential changed during the quote — re-quote required');
     }
 
-    const accessToken = await this.getValidPathaoToken(courierProviderId, environment);
-    const baseUrl =
-      environment === 'SANDBOX'
-        ? credentials.courier_providers.sandboxBaseUrl
-        : credentials.courier_providers.productionBaseUrl;
-
-    try {
-      const response = await this.axiosInstance.post(
+    return this.pathaoAuthedRequest(courierProviderId, environment, 'price calculation', (accessToken, baseUrl) =>
+      this.axiosInstance.post(
         `${baseUrl}/aladdin/api/v1/merchant/price-plan`,
         outgoingPriceData,
         {
@@ -2149,12 +2370,8 @@ export class CourierService {
             Authorization: `Bearer ${accessToken}`,
           },
         }
-      );
-
-      return response.data;
-    } catch (error: any) {
-      throw new Error(`Pathao price calculation failed: ${error.message}`);
-    }
+      )
+    );
   }
 
   /**
@@ -2163,31 +2380,15 @@ export class CourierService {
   async pathaoGetOrderInfo(
     courierProviderId: string,
     consignmentId: string,
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
-    const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
-    if (!credentials) throw new Error('Platform courier credentials not found');
-
-    const accessToken = await this.getValidPathaoToken(courierProviderId, environment);
-    const baseUrl =
-      environment === 'SANDBOX'
-        ? credentials.courier_providers.sandboxBaseUrl
-        : credentials.courier_providers.productionBaseUrl;
-
-    try {
-      const response = await this.axiosInstance.get(
-        `${baseUrl}/aladdin/api/v1/orders/${consignmentId}/info`,
-        {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-        }
-      );
-
-      return response.data;
-    } catch (error: any) {
-      throw new Error(`Pathao get order info failed: ${error.message}`);
-    }
+    return this.pathaoAuthedRequest(courierProviderId, environment, 'order info', (accessToken, baseUrl) =>
+      this.axiosInstance.get(`${baseUrl}/aladdin/api/v1/orders/${consignmentId}/info`, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      })
+    );
   }
 
   // ==================== REDX INTEGRATION ====================
@@ -2207,11 +2408,13 @@ export class CourierService {
    */
   async redxGetAreas(
     courierProviderId: string,
-    filters?: {
+    // Required (may be undefined) so the required environment can follow it —
+    // omitting the environment must stay a compile error.
+    filters: {
       post_code?: number;
       district_name?: string;
-    },
-    environment: Environment = 'PRODUCTION'
+    } | undefined,
+    environment: Environment
   ) {
     const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
     if (!credentials) throw new Error('Platform courier credentials not found');
@@ -2230,13 +2433,15 @@ export class CourierService {
     });
 
     try {
-      const response = await this.axiosInstance.get(url, {
-        headers: {
-          'API-ACCESS-TOKEN': `Bearer ${credentials.bearerToken}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-      });
+      const response = await this.providerCall(courierProviderId, environment, 'area list', 'QUOTE', () =>
+        this.axiosInstance.get(url, {
+          headers: {
+            'API-ACCESS-TOKEN': `Bearer ${credentials.bearerToken}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+        })
+      );
 
       console.log('RedX API Response:', {
         status: response.status,
@@ -2299,7 +2504,7 @@ export class CourierService {
    */
   async redxGetPickupStores(
     courierProviderId: string,
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
     const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
     if (!credentials) throw new Error('Platform courier credentials not found');
@@ -2312,11 +2517,18 @@ export class CourierService {
     const url = `${baseUrl}/pickup/stores`;
 
     try {
-      const response = await this.axiosInstance.get(url, {
-        headers: {
-          'API-ACCESS-TOKEN': `Bearer ${credentials.bearerToken}`,
-        },
-      });
+      const response = await this.providerCall(
+        courierProviderId,
+        environment,
+        'pickup stores',
+        'PICKUP',
+        () =>
+          this.axiosInstance.get(url, {
+            headers: {
+              'API-ACCESS-TOKEN': `Bearer ${credentials.bearerToken}`,
+            },
+          })
+      );
 
       return response.data;
     } catch (error: any) {
@@ -2342,7 +2554,7 @@ export class CourierService {
       address: string;
       area_id: number;
     },
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
     const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
     if (!credentials) throw new Error('Platform courier credentials not found');
@@ -2355,12 +2567,19 @@ export class CourierService {
     const url = `${baseUrl}/pickup/store`;
 
     try {
-      const response = await this.axiosInstance.post(url, storeData, {
-        headers: {
-          'API-ACCESS-TOKEN': `Bearer ${credentials.bearerToken}`,
-          'Content-Type': 'application/json',
-        },
-      });
+      const response = await this.providerCall(
+        courierProviderId,
+        environment,
+        'create pickup store',
+        'PICKUP',
+        () =>
+          this.axiosInstance.post(url, storeData, {
+            headers: {
+              'API-ACCESS-TOKEN': `Bearer ${credentials.bearerToken}`,
+              'Content-Type': 'application/json',
+            },
+          })
+      );
 
       return response.data;
     } catch (error: any) {
@@ -2387,7 +2606,7 @@ export class CourierService {
       /** Internal weight in KG — converted to RedX grams below (G2). */
       weight: number;
     },
-    environment: Environment = 'PRODUCTION',
+    environment: Environment,
     /** When set, the charge must be calculated on exactly this credential. */
     expectedCredentialId?: string
   ) {
@@ -2413,11 +2632,18 @@ export class CourierService {
     const url = `${baseUrl}/charge/charge_calculator?${params.toString()}`;
 
     try {
-      const response = await this.axiosInstance.get(url, {
-        headers: {
-          'API-ACCESS-TOKEN': `Bearer ${credentials.bearerToken}`,
-        },
-      });
+      const response = await this.providerCall(
+        courierProviderId,
+        environment,
+        'charge calculation',
+        'QUOTE',
+        () =>
+          this.axiosInstance.get(url, {
+            headers: {
+              'API-ACCESS-TOKEN': `Bearer ${credentials.bearerToken}`,
+            },
+          })
+      );
 
       return response.data;
     } catch (error: any) {
@@ -2438,7 +2664,7 @@ export class CourierService {
   async redxTrackParcel(
     courierProviderId: string,
     trackingId: string,
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
     const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
     if (!credentials) throw new Error('Platform courier credentials not found');
@@ -2451,11 +2677,18 @@ export class CourierService {
     const url = `${baseUrl}/parcel/track/${trackingId}`;
 
     try {
-      const response = await this.axiosInstance.get(url, {
-        headers: {
-          'API-ACCESS-TOKEN': `Bearer ${credentials.bearerToken}`,
-        },
-      });
+      const response = await this.providerCall(
+        courierProviderId,
+        environment,
+        'parcel track',
+        'QUOTE',
+        () =>
+          this.axiosInstance.get(url, {
+            headers: {
+              'API-ACCESS-TOKEN': `Bearer ${credentials.bearerToken}`,
+            },
+          })
+      );
 
       return response.data;
     } catch (error: any) {
@@ -2481,7 +2714,7 @@ export class CourierService {
   // would mean a migration + touching every other provider's code path
   // for no benefit — clientSecret is otherwise unused by API_KEY auth).
 
-  private async getSteadfastHeaders(courierProviderId: string, environment: Environment = 'PRODUCTION') {
+  private async getSteadfastHeaders(courierProviderId: string, environment: Environment) {
     const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
     if (!credentials || !credentials.apiKey || !credentials.clientSecret) {
       throw new Error('Steadfast credentials not configured (need apiKey + clientSecret in courier_credentials)');
@@ -2515,12 +2748,18 @@ export class CourierService {
       total_lot?: number;
       delivery_type?: 0 | 1; // 0 = home delivery, 1 = point/hub pickup
     },
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
     const { baseUrl, headers } = await this.getSteadfastHeaders(courierProviderId, environment);
 
     try {
-      const response = await this.axiosInstance.post(`${baseUrl}/create_order`, orderData, { headers });
+      const response = await this.providerCall(
+        courierProviderId,
+        environment,
+        'create order',
+        'BOOKING',
+        () => this.axiosInstance.post(`${baseUrl}/create_order`, orderData, { headers })
+      );
       if (response.data?.status !== 200) {
         throw new Error(response.data?.message || 'Steadfast order creation failed');
       }
@@ -2550,7 +2789,7 @@ export class CourierService {
       cod_amount: number;
       note?: string;
     }>,
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
     if (orders.length > 500) {
       throw new Error('Steadfast bulk order accepts a maximum of 500 items per call');
@@ -2558,10 +2797,17 @@ export class CourierService {
     const { baseUrl, headers } = await this.getSteadfastHeaders(courierProviderId, environment);
 
     try {
-      const response = await this.axiosInstance.post(
-        `${baseUrl}/create_order/bulk-order`,
-        { data: JSON.stringify(orders) },
-        { headers }
+      const response = await this.providerCall(
+        courierProviderId,
+        environment,
+        'bulk create order',
+        'BOOKING',
+        () =>
+          this.axiosInstance.post(
+            `${baseUrl}/create_order/bulk-order`,
+            { data: JSON.stringify(orders) },
+            { headers }
+          )
       );
       return response.data; // array of { invoice, consignment_id, tracking_code, status: 'success'|'error', ... }
     } catch (error: any) {
@@ -2578,7 +2824,7 @@ export class CourierService {
   async steadfastCheckStatus(
     courierProviderId: string,
     lookup: { consignmentId?: string | number } | { invoice: string } | { trackingCode: string },
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
     const { baseUrl, headers } = await this.getSteadfastHeaders(courierProviderId, environment);
 
@@ -2590,7 +2836,13 @@ export class CourierService {
         : `/status_by_trackingcode/${lookup.trackingCode}`;
 
     try {
-      const response = await this.axiosInstance.get(`${baseUrl}${path}`, { headers });
+      const response = await this.providerCall(
+        courierProviderId,
+        environment,
+        'status check',
+        'QUOTE',
+        () => this.axiosInstance.get(`${baseUrl}${path}`, { headers })
+      );
       return response.data as { status: number; delivery_status: string };
     } catch (error: any) {
       console.error('Steadfast status check error:', error.response?.data || error.message);
@@ -2601,10 +2853,16 @@ export class CourierService {
   /**
    * Docs: GET /get_balance
    */
-  async steadfastGetBalance(courierProviderId: string, environment: Environment = 'PRODUCTION') {
+  async steadfastGetBalance(courierProviderId: string, environment: Environment) {
     const { baseUrl, headers } = await this.getSteadfastHeaders(courierProviderId, environment);
     try {
-      const response = await this.axiosInstance.get(`${baseUrl}/get_balance`, { headers });
+      const response = await this.providerCall(
+        courierProviderId,
+        environment,
+        'get balance',
+        undefined,
+        () => this.axiosInstance.get(`${baseUrl}/get_balance`, { headers })
+      );
       return response.data as { status: number; current_balance: number };
     } catch (error: any) {
       throw new Error(`Steadfast get balance failed: ${error.response?.data?.message || error.message}`);
@@ -2617,11 +2875,17 @@ export class CourierService {
   async steadfastCreateReturnRequest(
     courierProviderId: string,
     data: { consignment_id?: string | number; invoice?: string; tracking_code?: string; reason?: string },
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
     const { baseUrl, headers } = await this.getSteadfastHeaders(courierProviderId, environment);
     try {
-      const response = await this.axiosInstance.post(`${baseUrl}/create_return_request`, data, { headers });
+      const response = await this.providerCall(
+        courierProviderId,
+        environment,
+        'create return request',
+        'PICKUP',
+        () => this.axiosInstance.post(`${baseUrl}/create_return_request`, data, { headers })
+      );
       return response.data;
     } catch (error: any) {
       throw new Error(`Steadfast return request failed: ${error.response?.data?.message || error.message}`);
@@ -2683,6 +2947,25 @@ export class CourierService {
       throw bookingError('NOT_CLAIMED', `Warehouse ${intent.warehouseId} does not belong to vendor ${vendorId}`);
     }
 
+    // The provider catalogue this booking runs against is the LIVE active
+    // environment (COURIER_BOOKING_ENV=sandbox forces SANDBOX; otherwise the
+    // admin setting, defaulting to SANDBOX — never PRODUCTION).
+    const activeEnvironment = (await getActiveEnvironment()).environment;
+
+    // An order remembers the environment it was quoted/placed under. Booking
+    // must run in that same environment; a cross-environment order is refused
+    // before the claim and before any provider call. Legacy rows with no
+    // stored value (column not migrated yet, or pre-existing orders) are
+    // booked in the live environment as before.
+    const storedOrderEnvironment = (await getOrderEnvironment(orderId)) ?? (await getCourierOrderEnvironment(intent.id));
+    if (storedOrderEnvironment && storedOrderEnvironment !== activeEnvironment) {
+      throw bookingError(
+        'REJECTED',
+        `This order was placed in ${storedOrderEnvironment}; the system is now ${activeEnvironment}. Re-quote or cancel.`,
+      );
+    }
+    const bookingEnvironment = activeEnvironment;
+
     // T2: atomic claim. Exactly one request can move BOOKING_PENDING to its own
     // claim marker; claimed, unresolved, legacy, booked and cancelled rows are
     // refused without contacting a provider.
@@ -2739,9 +3022,13 @@ export class CourierService {
           codAmount: shipment.codAmount,
           deliveryType: shipment.deliveryType,
           warehouseId: warehouse.id,
+          environment: bookingEnvironment,
         }));
       if (selectedCourier.courierProviderId !== intent.courierProviderId) {
         throw new Error(`Selected courier differs from the courier booking intent ${intent.id} was created for`);
+      }
+      if (bookingEnvironment === 'SANDBOX' && selectedCourier.courierName === 'Steadfast') {
+        throw new Error('Steadfast has no sandbox environment; booking is refused while the live environment is SANDBOX');
       }
 
       console.log(`Selected courier: ${selectedCourier.courierName} for order ${orderId}`);
@@ -2753,6 +3040,7 @@ export class CourierService {
         pickupArea = await prisma.courierServicableAreas.findFirst({
           where: {
             courierProviderId: selectedCourier.courierProviderId,
+            environment: bookingEnvironment,
             locationId: warehouse.locationId,
             // PICKUP side of the route: the courier must pick up from here.
             pickupAvailable: true,
@@ -2764,6 +3052,7 @@ export class CourierService {
         deliveryArea = await prisma.courierServicableAreas.findFirst({
           where: {
             courierProviderId: selectedCourier.courierProviderId,
+            environment: bookingEnvironment,
             locationId: shipment.recipientLocationId,
             homeDeliveryAvailable: true,
             isActive: true,
@@ -2783,6 +3072,7 @@ export class CourierService {
           selectedCourier.courierProviderId,
           selectedCourier.courierName,
           warehouse.id,
+          bookingEnvironment,
         );
         // mapping.vendorId === warehouse.vendorId is a DB composite FK; the
         // warehouse was verified to belong to `vendorId` in Step 0.
@@ -2806,32 +3096,33 @@ export class CourierService {
     // never be mistaken for a failed (let alone rejected) request.
     let courierResponse: any;
     try {
-      if (selectedCourier.courierName === 'Pathao') {
-        courierResponse = await this.createPathaoOrder(selectedCourier.courierProviderId, {
-          ...shipment,
-          pickupArea,
-          deliveryArea,
-          warehousePickup,
-        });
-      } else if (selectedCourier.courierName === 'RedX') {
-        courierResponse = await this.createRedXOrder(selectedCourier.courierProviderId, {
-          ...shipment,
-          pickupArea,
-          deliveryArea,
-          warehousePickup,
-        });
-      } else if (selectedCourier.courierName === 'Steadfast') {
-        courierResponse = await this.steadfastCreateOrder(selectedCourier.courierProviderId, {
-          invoice: shipment.merchantReference, // 1C-13: deterministic per VendorOrder+warehouse
-          recipient_name: shipment.recipientName,
-          recipient_phone: shipment.recipientPhone,
-          recipient_address: shipment.recipientAddress,
-          cod_amount: shipment.codAmount,
-          note: shipment.specialInstructions || shipment.itemDescription,
-        });
-      } else {
+      // Priority context: a token issued for this booking (and anything else
+      // nested inside the builders) queues in front of sync/test traffic.
+      courierResponse = await withProviderPriority('BOOKING', async () => {
+        if (selectedCourier.courierName === 'Pathao') {
+          return this.createPathaoOrder(
+            selectedCourier.courierProviderId,
+            { ...shipment, pickupArea, deliveryArea, warehousePickup },
+            bookingEnvironment,
+          );
+        } else if (selectedCourier.courierName === 'RedX') {
+          return this.createRedXOrder(
+            selectedCourier.courierProviderId,
+            { ...shipment, pickupArea, deliveryArea, warehousePickup },
+            bookingEnvironment,
+          );
+        } else if (selectedCourier.courierName === 'Steadfast') {
+          return this.steadfastCreateOrder(selectedCourier.courierProviderId, {
+            invoice: shipment.merchantReference, // 1C-13: deterministic per VendorOrder+warehouse
+            recipient_name: shipment.recipientName,
+            recipient_phone: shipment.recipientPhone,
+            recipient_address: shipment.recipientAddress,
+            cod_amount: shipment.codAmount,
+            note: shipment.specialInstructions || shipment.itemDescription,
+          }, bookingEnvironment);
+        }
         throw new Error(`Unsupported courier provider: ${selectedCourier.courierName}`);
-      }
+      });
     } catch (error: any) {
       // The provider call failed. The builders tag their outcome (pre-request
       // validation → REJECTED; the HTTP call → classifyProviderBookingError).
@@ -3071,7 +3362,7 @@ export class CourierService {
       /** The warehouse's ACTIVE Pathao store mapping (resolved by the caller). */
       warehousePickup?: ResolvedWarehousePickup;
     },
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
     // G1/G3: validate the outgoing payload inputs BEFORE any provider call.
     // These failures are definitive — nothing was sent — so they are marked
@@ -3131,15 +3422,18 @@ export class CourierService {
     };
 
     try {
-      const response = await this.axiosInstance.post(
-        `${baseUrl}/aladdin/api/v1/orders`,
-        pathaoOrderData,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-          },
-        }
+      const response = await this.providerCall(
+        courierProviderId,
+        environment,
+        'create order',
+        'BOOKING',
+        () =>
+          this.axiosInstance.post(`${baseUrl}/aladdin/api/v1/orders`, pathaoOrderData, {
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+            },
+          })
       );
 
       return response.data;
@@ -3176,7 +3470,7 @@ export class CourierService {
       /** The warehouse's ACTIVE RedX pickup store mapping (resolved by the caller). */
       warehousePickup?: ResolvedWarehousePickup;
     },
-    environment: Environment = 'PRODUCTION'
+    environment: Environment
   ) {
     // G1/G2: validate outgoing payload inputs BEFORE any provider call —
     // definitive local failures are REJECTED (nothing sent), never UNKNOWN.
@@ -3238,12 +3532,19 @@ export class CourierService {
     const url = `${baseUrl}/parcel`;
 
     try {
-      const response = await this.axiosInstance.post(url, redxOrderData, {
-        headers: {
-          'API-ACCESS-TOKEN': `Bearer ${credentials.bearerToken}`,
-          'Content-Type': 'application/json',
-        },
-      });
+      const response = await this.providerCall(
+        courierProviderId,
+        environment,
+        'create parcel',
+        'BOOKING',
+        () =>
+          this.axiosInstance.post(url, redxOrderData, {
+            headers: {
+              'API-ACCESS-TOKEN': `Bearer ${credentials.bearerToken}`,
+              'Content-Type': 'application/json',
+            },
+          })
+      );
 
       return response.data;
     } catch (error: any) {

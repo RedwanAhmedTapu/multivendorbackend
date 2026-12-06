@@ -3,10 +3,16 @@ import { AccountingController } from '../controllers/accounting.controller.ts';
 import { prisma } from '../config/prisma.ts';
 import { authenticateUser, authorizeRoles } from '../middlewares/auth.middleware.ts';
 import { blockVendorEmployees } from '../middlewares/permission.middleware.ts';
+import { requireFeatureForVendorSide } from '../modules/subscriptions/require-feature.middleware.ts';
 import { Decimal } from '@prisma/client/runtime/library';
 
 const router = Router();
 const controller = new AccountingController();
+
+// Unified plan gate: a vendor (or vendor staff, who inherit their employer's
+// plan) needs the 'accounting' feature on the current subscription; admin-side
+// callers pass through. Mounted right after authenticateUser on every route.
+const accountingGate = requireFeatureForVendorSide('accounting');
 
 // ============================================
 // MIDDLEWARE
@@ -24,7 +30,8 @@ const adminOnly = [authorizeRoles('ADMIN', 'EMPLOYEE'), blockVendorEmployees];
 
 // Vendor-only middleware
 const vendorOnly = (req: any, res: any, next: any) => {
-  if (req.user?.role === 'VENDOR') {
+  // Vendor staff (EMPLOYEE with a vendorId) share the vendor's books.
+  if (req.user?.role === 'VENDOR' || (req.user?.role === 'EMPLOYEE' && req.user?.vendorId)) {
     // Ensure vendor can only access their own data
     if (req.query.entityId && req.query.entityId !== req.user.vendorId) {
       return res.status(403).json({ 
@@ -38,11 +45,14 @@ const vendorOnly = (req: any, res: any, next: any) => {
         message: 'Access denied: You can only access your own data' 
       });
     }
-    if (req.body.entityId && req.body.entityId !== req.user.vendorId) {
-      return res.status(403).json({ 
-        success: false, 
-        message: 'Access denied: You can only access your own data' 
-      });
+    const body = (req.body && typeof req.body === 'object' ? req.body : null) as any;
+    if (body?.entityId && body.entityId !== req.user.vendorId) {
+      return res.status(403).json(
+        {
+          success: false,
+          message: 'Access denied: You can only access your own data'
+        }
+      );
     }
     next();
   } else {
@@ -51,6 +61,17 @@ const vendorOnly = (req: any, res: any, next: any) => {
       message: 'Access denied: Vendor access required' 
     });
   }
+};
+
+// Express 5's `req.query` is a getter that re-parses the URL on EVERY access —
+// `req.query.foo = bar` mutates a throwaway object and silently does nothing.
+// Shadow it with an own property so controllers see the enforced scope.
+const overrideQuery = (req: any, patch: Record<string, string>) => {
+  Object.defineProperty(req, 'query', {
+    value: { ...(req.query ?? {}), ...patch },
+    writable: true,
+    configurable: true,
+  });
 };
 
 // Entity-specific access middleware
@@ -64,24 +85,27 @@ const entityAccess = (req: any, res: any, next: any) => {
     // Admin / admin-side employee can access all entities
     next();
   } else if (user.role === 'VENDOR' || (user.role === 'EMPLOYEE' && user.vendorId)) {
-    // Vendor (or vendor staff) can only access their own entity
-    const entityId = req.params.entityId || req.query.entityId || req.body.entityId;
-    
+    // Vendor (or vendor staff) can only access their own entity.
+    // req.body is undefined for bodyless requests (GET/DELETE) under
+    // Express 5 — guard every access.
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as any;
+    const entityId = req.params.entityId || req.query.entityId || body.entityId;
+
     if (entityId && entityId !== user.vendorId) {
-      return res.status(403).json({ 
-        success: false, 
-        message: 'Access denied: You can only access your own data' 
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: You can only access your own data'
       });
     }
-    
+
     // Auto-inject vendorId for vendors
     if (req.query.entityType === 'VENDOR' && !req.query.entityId) {
-      req.query.entityId = user.vendorId;
+      overrideQuery(req, { entityId: user.vendorId });
     }
-    if (req.body.entityType === 'VENDOR' && !req.body.entityId) {
+    if (body.entityType === 'VENDOR' && !body.entityId && req.body && typeof req.body === 'object') {
       req.body.entityId = user.vendorId;
     }
-    
+
     next();
   } else {
     res.status(403).json({
@@ -118,8 +142,7 @@ export const vendorOwnEntityScope = (req: any, res: any, next: any) => {
         message: 'Access denied: Vendors may only access their own accounting entity'
       });
     }
-    req.query.entityType = 'VENDOR';
-    req.query.entityId = req.user.vendorId;
+    overrideQuery(req, { entityType: 'VENDOR', entityId: req.user.vendorId });
     if (req.body && typeof req.body === 'object') {
       req.body.entityType = 'VENDOR';
       req.body.entityId = req.user.vendorId;
@@ -136,6 +159,7 @@ export const vendorOwnEntityScope = (req: any, res: any, next: any) => {
 router.post(
   '/chart-of-accounts/seed/platform',
   authenticateUser,
+  accountingGate,
   adminOnly,
   controller.seedPlatformCOA
 );
@@ -144,6 +168,7 @@ router.post(
 router.post(
   '/chart-of-accounts/seed/vendor/:vendorId',
   authenticateUser,
+  accountingGate,
   adminOnly,
   controller.seedVendorCOA
 );
@@ -152,27 +177,34 @@ router.post(
 // CHART OF ACCOUNTS ROUTES
 // ============================================
 
-// Create new account (Admin only)
+// Create new account — admin books or the caller's own vendor books
+// (entity scoping is enforced by entityAccess + vendorOwnEntityScope and,
+// authoritatively, by validateEntityAccess inside the service).
 router.post(
   '/chart-of-accounts',
   authenticateUser,
-  adminOnly,
+  accountingGate,
+  entityAccess,
+  vendorOwnEntityScope,
   controller.createChartOfAccount
 );
 
-// Update account (Admin only)
+// Update account — service-level validateEntityAccess restricts vendors to
+// their own entity's accounts.
 router.put(
   '/chart-of-accounts/:id',
   authenticateUser,
-  adminOnly,
+  accountingGate,
+  entityAccess,
   controller.updateChartOfAccount
 );
 
-// Delete account (Admin only)
+// Delete account — same service-level entity enforcement as update.
 router.delete(
   '/chart-of-accounts/:id',
   authenticateUser,
-  adminOnly,
+  accountingGate,
+  entityAccess,
   controller.deleteChartOfAccount
 );
 
@@ -180,6 +212,7 @@ router.delete(
 router.get(
   '/chart-of-accounts',
   authenticateUser,
+  accountingGate,
   entityAccess,
   vendorOwnEntityScope,
   controller.getChartOfAccounts
@@ -189,6 +222,7 @@ router.get(
 router.get(
   '/chart-of-accounts/:id',
   authenticateUser,
+  accountingGate,
   entityAccess,
   controller.getChartOfAccountById
 );
@@ -201,6 +235,7 @@ router.get(
 router.post(
   '/vouchers/manual',
   authenticateUser,
+  accountingGate,
   adminOnly,
   controller.createVoucher
 );
@@ -209,6 +244,7 @@ router.post(
 router.post(
   '/vouchers/manual/vendor',
   authenticateUser,
+  accountingGate,
   entityAccess,
   vendorOwnEntityScope,
   controller.createVoucher
@@ -218,6 +254,7 @@ router.post(
 router.get(
   '/vouchers/:id',
   authenticateUser,
+  accountingGate,
   entityAccess,
   controller.getVoucher
 );
@@ -226,16 +263,19 @@ router.get(
 router.get(
   '/vouchers',
   authenticateUser,
+  accountingGate,
   entityAccess,
   vendorOwnEntityScope,
   controller.getVouchers
 );
 
-// Post voucher (make it permanent)
+// Post voucher (make it permanent) — vendors may post their own entity's
+// DRAFT vouchers; postVoucher validates entity access on the voucher itself.
 router.post(
   '/vouchers/:id/post',
   authenticateUser,
-  adminOnly,
+  accountingGate,
+  entityAccess,
   controller.postVoucher
 );
 
@@ -243,23 +283,28 @@ router.post(
 router.post(
   '/vouchers/:id/lock',
   authenticateUser,
+  accountingGate,
   adminOnly,
   controller.lockVoucher
 );
 
-// Reverse voucher (Admin only)
+// Reverse voucher (financial control: ADMIN only — admin-side EMPLOYEE staff
+// are excluded). Payout vouchers are refused inside the service as well.
 router.post(
   '/vouchers/:id/reverse',
   authenticateUser,
-  adminOnly,
+  accountingGate,
+  authorizeRoles('ADMIN'),
   controller.reverseVoucher
 );
 
-// Cancel voucher (Admin only)
+// Cancel voucher — vendors may cancel their own entity's DRAFT vouchers;
+// cancelVoucher validates entity access (and refuses auto vouchers).
 router.post(
   '/vouchers/:id/cancel',
   authenticateUser,
-  adminOnly,
+  accountingGate,
+  entityAccess,
   controller.cancelVoucher
 );
 
@@ -273,6 +318,7 @@ router.post(
 router.post(
   '/vouchers/:id/approve',
   authenticateUser,
+  accountingGate,
   adminOnly,
   controller.approveAndPostVoucher
 );
@@ -281,6 +327,7 @@ router.post(
 router.post(
   '/vouchers/:id/reject',
   authenticateUser,
+  accountingGate,
   adminOnly,
   controller.rejectVoucher
 );
@@ -293,6 +340,7 @@ router.post(
 router.post(
   '/auto-voucher/:eventType',
   authenticateUser,
+  accountingGate,
   adminOnly,
   controller.triggerAutoVoucher
 );
@@ -339,6 +387,7 @@ router.post('/webhooks/purchase-payment', (_req, res) => {
 router.post(
   '/webhooks/stock-movement',
   authenticateUser,
+  accountingGate,
   adminOnly,
   async (req: any, res: any) => {
     try {
@@ -378,6 +427,7 @@ router.post(
 router.post(
   '/webhooks/order-confirmed',
   authenticateUser,
+  accountingGate,
   adminOnly,
   async (req: any, res: any) => {
     try {
@@ -408,6 +458,7 @@ router.post(
 router.post(
   '/webhooks/payment-received',
   authenticateUser,
+  accountingGate,
   adminOnly,
   async (req: any, res: any) => {
     try {
@@ -429,6 +480,7 @@ router.post(
 router.get(
   '/reports/trial-balance',
   authenticateUser,
+  accountingGate,
   entityAccess,
   vendorOwnEntityScope,
   controller.getTrialBalance
@@ -438,6 +490,7 @@ router.get(
 router.get(
   '/reports/profit-loss',
   authenticateUser,
+  accountingGate,
   entityAccess,
   vendorOwnEntityScope,
   controller.getProfitAndLoss
@@ -447,6 +500,7 @@ router.get(
 router.get(
   '/reports/balance-sheet',
   authenticateUser,
+  accountingGate,
   entityAccess,
   vendorOwnEntityScope,
   controller.getBalanceSheet
@@ -456,15 +510,26 @@ router.get(
 router.get(
   '/reports/ledger',
   authenticateUser,
+  accountingGate,
   entityAccess,
   vendorOwnEntityScope,
   controller.getLedger
+);
+
+// Branding profile for printed accounting documents — entity details are
+// derived from the authenticated user only (never client-supplied ids).
+router.get(
+  '/print-profile',
+  authenticateUser,
+  accountingGate,
+  controller.getPrintProfile
 );
 
 // Vendor Payable Report (Admin only)
 router.get(
   '/reports/vendor-payables',
   authenticateUser,
+  accountingGate,
   adminOnly,
   controller.getVendorPayableReport
 );
@@ -473,6 +538,7 @@ router.get(
 router.get(
   '/reports/account-ledger/:accountId',
   authenticateUser,
+  accountingGate,
   entityAccess,
   vendorOwnEntityScope,
   async (req, res) => {
@@ -486,14 +552,19 @@ router.get(
 );
 
 // ============================================
-// ACCOUNTING PERIOD ROUTES (Admin only)
+// ACCOUNTING PERIOD ROUTES
+// (vendors may create/close periods on their own books — the service
+// validates entity access; period closing is bookkeeping-only, posting is
+// not period-gated)
 // ============================================
 
 // Create accounting period
 router.post(
   '/accounting-periods',
   authenticateUser,
-  adminOnly,
+  accountingGate,
+  entityAccess,
+  vendorOwnEntityScope,
   controller.createAccountingPeriod
 );
 
@@ -501,7 +572,8 @@ router.post(
 router.post(
   '/accounting-periods/:id/close',
   authenticateUser,
-  adminOnly,
+  accountingGate,
+  entityAccess,
   controller.closeAccountingPeriod
 );
 
@@ -509,6 +581,7 @@ router.post(
 router.get(
   '/accounting-periods',
   authenticateUser,
+  accountingGate,
   entityAccess,
   vendorOwnEntityScope,
   async (req, res) => {
@@ -543,6 +616,7 @@ router.get(
 router.get(
   '/audit-logs',
   authenticateUser,
+  accountingGate,
   adminOnly,
   controller.getAuditLogs
 );
@@ -557,6 +631,7 @@ router.get(
 router.get(
   '/reconciliation/drift',
   authenticateUser,
+  accountingGate,
   adminOnly,
   controller.getDriftReport
 );
@@ -564,6 +639,7 @@ router.get(
 router.get(
   '/reconciliation/orphaned-vouchers',
   authenticateUser,
+  accountingGate,
   adminOnly,
   controller.getOrphanedVouchers
 );
@@ -571,6 +647,7 @@ router.get(
 router.get(
   '/reconciliation/unreversed-refunds',
   authenticateUser,
+  accountingGate,
   adminOnly,
   controller.getUnreversedRefunds
 );
@@ -583,6 +660,7 @@ router.get(
 router.get(
   '/vendor/dashboard',
   authenticateUser,
+  accountingGate,
   vendorOnly,
   async (req: any, res: any) => {
     try {
@@ -664,6 +742,7 @@ router.get(
 router.get(
   '/vendor/sales-summary',
   authenticateUser,
+  accountingGate,
   vendorOnly,
   async (req: any, res: any) => {
     try {
@@ -717,6 +796,7 @@ router.get(
 router.get(
   '/vendor/payables',
   authenticateUser,
+  accountingGate,
   vendorOnly,
   async (req: any, res: any) => {
     try {
@@ -765,6 +845,7 @@ router.get(
 router.get(
   '/vendor/commissions',
   authenticateUser,
+  accountingGate,
   vendorOnly,
   async (req: any, res: any) => {
     try {
@@ -815,6 +896,7 @@ router.get(
 router.get(
   '/admin/dashboard',
   authenticateUser,
+  accountingGate,
   adminOnly,
   async (req: any, res: any) => {
     try {
@@ -905,6 +987,7 @@ router.get(
 router.get(
   '/admin/vendor-payables/detailed',
   authenticateUser,
+  accountingGate,
   adminOnly,
   async (req: any, res: any) => {
     try {
@@ -964,6 +1047,7 @@ router.get(
 router.get(
   '/admin/settlements',
   authenticateUser,
+  accountingGate,
   adminOnly,
   async (req: any, res: any) => {
     try {
@@ -1008,6 +1092,7 @@ router.get('/health', (req, res) => {
 router.get(
   '/statistics',
   authenticateUser,
+  accountingGate,
   entityAccess,
   vendorOwnEntityScope,
   async (req, res) => {

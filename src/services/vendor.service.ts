@@ -47,6 +47,7 @@ import {
 import { invalidateVendorProductCaches } from "../config/cache.ts";
 import { publishedReviewFilter } from "../modules/product-module/services/product/review-moderation.scope.ts";
 import { posSubscriptionService } from "./pos-subscription.service.ts";
+import { subscriptionService } from "../modules/subscriptions/subscription.service.ts";
 import {
   applyBulkCommission,
   setVendorCommission,
@@ -365,7 +366,24 @@ export class VendorService {
               phone: true,
               isActive: true,
               isVerified: true,
+              // Latest successful sign-in — powers the directory's
+              // "Last logged in" column. LoginHistory rows also record
+              // failures, so success is filtered explicitly.
+              loginHistory: {
+                where: { success: true },
+                orderBy: { loginAt: "desc" },
+                take: 1,
+                select: { loginAt: true },
+              },
             },
+          },
+          // Most recent marketplace order — the only other timestamped
+          // vendor activity the schema records (there is no session/heartbeat
+          // model, so "last active" can only be derived from login + orders).
+          orders: {
+            orderBy: { createdAt: "desc" },
+            take: 1,
+            select: { createdAt: true },
           },
           personalInfo: true,
          paymentAccounts: { include: { bankBranch: { include: { bank: true } } } },
@@ -534,6 +552,9 @@ export class VendorService {
       // One-time POS trial (only if the admin enabled the trial policy);
       // re-approval never grants a second one (PosTrialGrant PK = vendorId).
       await posSubscriptionService.grantTrialOnApproval(tx, id, "VENDOR_APPROVAL");
+      // Unified automatic trial (admin-configured plan/days). Same transaction,
+      // so an approval never leaves a half-granted trial; idempotent per vendor.
+      await subscriptionService().grantAutoTrial(id, { tx, origin: "Vendor approval" });
     }
 
     return vendor;
@@ -1262,6 +1283,8 @@ async verifyVendor(vendorId: string, approvedBy?: string) {
     // One-time POS trial (policy-gated, at most once per vendor — rejection
     // followed by re-verification finds the existing grant and does nothing).
     await posSubscriptionService.grantTrialOnApproval(tx, vendorId, "VENDOR_VERIFICATION");
+    // Unified automatic trial: one per vendor, in this same transaction.
+    await subscriptionService().grantAutoTrial(vendorId, { tx, origin: "Vendor verification" });
 
     // TODO: Send verification success email/notification
 

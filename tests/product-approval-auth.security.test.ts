@@ -16,6 +16,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import productRoutes from "../src/modules/product-module/routes/product.routes.ts";
 import { AdminProductController } from "../src/modules/product-module/controllers/product.controller.admin.ts";
+import { ProductRecommendationController } from "../src/modules/product-module/controllers/product-recommendation.controller.ts";
 import { authenticateUser } from "../src/middlewares/auth.middleware.ts";
 import { blockVendorEmployees } from "../src/middlewares/permission.middleware.ts";
 import { WHO, outcome, routeHandles, stubAuth, type Who } from "./support/phase1-auth.ts";
@@ -26,6 +27,8 @@ const ADMIN_ROUTES: [string, string, unknown][] = [
   ["get", "/admin/statistics", AdminProductController.getStatistics],
   ["post", "/admin/filter", AdminProductController.filter],
   ["get", "/admin/vendor/:vendorId", AdminProductController.getByVendorId],
+  ["get", "/admin/recommendations-config", ProductRecommendationController.getConfig],
+  ["put", "/admin/recommendations-config", ProductRecommendationController.updateConfig],
   ["patch", "/admin/:id/approve", AdminProductController.approveProduct],
   ["patch", "/admin/:id/reject", AdminProductController.rejectProduct],
   ["post", "/admin/bulk-approve", AdminProductController.bulkApprove],

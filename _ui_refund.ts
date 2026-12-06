@@ -1,0 +1,22 @@
+import { launch, login } from "./_ui_lib.ts";
+import fs from "fs";
+const { b, pg } = await launch();
+console.log("login:", await login(pg, "1951959919", "redwan12@#"));
+await pg.goto("http://localhost:3000/admin-dashboard/refunds", { waitUntil: "domcontentloaded", timeout: 90000 });
+await new Promise(r => setTimeout(r, 10000));
+let bodyLen = (await pg.$eval("body", el => el.innerText)).length;
+console.log("refunds body chars:", bodyLen);
+const clicked = await pg.evaluate(() => {
+  const rows = [...document.querySelectorAll("tbody tr")];
+  if (!rows.length) return "no rows";
+  (rows[0] as HTMLElement).click();
+  return rows[0].textContent?.slice(0, 100);
+});
+console.log("clicked row:", clicked);
+await new Promise(r => setTimeout(r, 5000));
+const text = await pg.$eval("body", el => el.innerText);
+fs.writeFileSync("_ui_shots/refund_detail.txt", `URL: ${pg.url()}\n\n${text}`);
+await pg.screenshot({ path: "_ui_shots/refund_detail.png", fullPage: true });
+console.log("after click chars:", text.length);
+console.log(text.slice(-3000));
+await b.close();

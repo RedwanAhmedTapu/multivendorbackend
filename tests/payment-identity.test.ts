@@ -42,6 +42,7 @@ function install(opts: { gateway?: "SSLCOMMERZ" | "PAYSTATION"; orderUserId?: st
       fn({
         $executeRaw: async () => 1,
         order: { findUnique: async () => ({ userId, status: "PENDING", paymentStatus: "PENDING", paymentmethod: "SSLCOMMERZ", reservationReleasedAt: null, vendorOrders: [], payments: [] }) },
+        payment: { findMany: async () => [], update: async () => null },
       }),
   });
   const realInitiate = payNowDeps.initiate;

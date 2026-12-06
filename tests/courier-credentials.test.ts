@@ -112,11 +112,14 @@ test("stripBlankSecrets lets a real rotation through", () => {
 
 test("the activate/deactivate response carries no secret column", async () => {
   const original = courierService.toggleCredentialStatus;
+  const originalGet = courierService.getCredentialById;
   (courierService as any).toggleCredentialStatus = async () => rawRow();
+  // The handler now verifies the row's environment before writing.
+  (courierService as any).getCredentialById = async () => rawRow();
   try {
     const res = fakeRes();
     await (courierController as any).toggleCredentialStatus(
-      { params: { credentialId: "cred-1" } },
+      { params: { credentialId: "cred-1" }, query: { environment: "PRODUCTION" } },
       res,
       (err: unknown) => {
         throw err;
@@ -132,5 +135,6 @@ test("the activate/deactivate response carries no secret column", async () => {
     assert.match(String((res.body as any)?.message), /activated/);
   } finally {
     (courierService as any).toggleCredentialStatus = original;
+    (courierService as any).getCredentialById = originalGet;
   }
 });

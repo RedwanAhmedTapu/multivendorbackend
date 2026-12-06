@@ -116,6 +116,11 @@ async function outcome(router: any, r: any, method: string, path: string): Promi
 function stubSubscription(s: S, sub: any) {
   s.model(prisma, "posSubscription", { findUnique: async ({ where }: any) => (where.vendorId === "V1" ? sub : null) });
   s.model(prisma, "platformSettings", { findMany: async () => [] });
+  // The POS gate now consults the unified plan first; these stubs make that
+  // check DB-free too (no unified plan in these fixtures → legacy path).
+  s.model(prisma, "vendorSubscription", { findUnique: async () => null });
+  s.model(prisma, "vendorSubscriptionOffer", { findMany: async () => [] });
+  s.model(prisma, "subscriptionFeature", { findUnique: async () => null });
 }
 const ACTIVE_SUB = { status: "ACTIVE", source: "PAID", expiresAt: new Date(Date.now() + 86_400_000) };
 
@@ -281,6 +286,47 @@ test("a permitted employee of an unentitled store is refused (independent checks
     assert.equal(await outcome(posRoutes, req("VEMP_ALL"), "post", "/sales/:id/refund"), "402");
     assert.equal(await outcome(posRoutes, req("VEMP_ALL"), "get", "/sales"), "controller", "history stays readable");
   } finally {
+    s.restore();
+  }
+});
+
+test("a unified plan past expiry wins over a still-active legacy POS row: operations 402, reads and renewal open", async () => {
+  const s = stubber();
+  stubAuth(s);
+  // Legacy history says ACTIVE — the unified plan's expiry must still win.
+  stubSubscription(s, ACTIVE_SUB);
+  const now = Date.now();
+  s.model(prisma, "subscriptionFeature", {
+    findUnique: async ({ where }: any) =>
+      where.key === "pos" ? { id: "F_POS", key: "pos", name: "POS", isActive: true, enforced: true, limitDefs: [] } : null,
+  });
+  s.model(prisma, "vendorSubscription", {
+    findUnique: async ({ where }: any) =>
+      where.vendorId === "V1"
+        ? {
+            id: "S_POS", vendorId: "V1", status: "ACTIVE", source: "PAID", packageId: "P_POS", cycleId: null,
+            startedAt: new Date(now - 60 * 86_400_000), expiresAt: new Date(now - 10 * 86_400_000), // past the 3-day grace
+            graceDays: null, amountPaid: "1000", currency: "BDT", version: 0, isActive: true,
+          }
+        : null,
+  });
+  s.model(prisma, "subscriptionPackageFeature", {
+    findMany: async () => [{ id: "PF_POS", packageId: "P_POS", featureId: "F_POS", enabled: true, config: {} }],
+  });
+  const prev = process.env.POS_SUBSCRIPTION_ENFORCEMENT;
+  delete process.env.POS_SUBSCRIPTION_ENFORCEMENT;
+  try {
+    const denied = await outcome(posRoutes, req("VENDOR"), "post", "/sales");
+    assert.equal(denied, "402", "the unified plan's expiry blocks selling even though the legacy row is ACTIVE");
+    assert.equal(await outcome(posRoutes, req("VENDOR"), "get", "/sales"), "controller", "history stays readable");
+    assert.equal(await outcome(posRoutes, req("VENDOR"), "post", "/subscription/checkout"), "controller", "renewal is never behind the expiry gate");
+    const checkoutLayer = (posRoutes as any).stack.find((l: any) => l.route?.path === "/subscription/checkout" && l.route.methods.post);
+    const checkoutRes = fakeRes();
+    checkoutLayer.route.stack.at(-1).handle({ body: {}, query: {}, params: {} }, checkoutRes);
+    assert.equal(checkoutRes.statusCode, 410, "the retired legacy checkout answers 410 with the unified pointer");
+  } finally {
+    if (prev === undefined) delete process.env.POS_SUBSCRIPTION_ENFORCEMENT;
+    else process.env.POS_SUBSCRIPTION_ENFORCEMENT = prev;
     s.restore();
   }
 });

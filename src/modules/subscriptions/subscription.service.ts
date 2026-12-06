@@ -11,19 +11,26 @@
 //     row in the SAME transaction. Events are never updated or deleted.
 //   - A paid period starts only from a recorded PAID SubscriptionPayment
 //     (idempotencyKey @unique) or an explicit admin activation with a reason.
-//     Nothing charges a vendor; nothing changes a plan on its own. Offer
-//     expiry only ends the offer, notifies, and (SWITCH_PLAN) opens a PENDING
-//     payment request that someone must confirm.
+//     A vendor buys a plan through the payment gateway the admin has activated:
+//     checkout creates a PENDING payment for the server-side quote, and the
+//     plan is activated only after the gateway's own API verifies the payment.
+//     There is no request/approval step. Offer expiry only ends the offer and
+//     notifies the vendor — it never charges or changes a plan.
 //   - FREE_PLAN / FREE_FEATURE offers are access overlays read by the
 //     entitlement check; they never rewrite the vendor's own subscription.
 //   - Subscription billing never touches vendor earnings (VendorPayable / ledger).
 
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { prisma, prismaDirect } from "../../config/prisma.ts";
+import { paymentGatewayService } from "../../services/payment-gateway.service.ts";
+import { paymentService, sslcommerzValidationMismatch } from "../../services/payment.service.ts";
+import { epsService } from "../../services/eps.service.ts";
+import { paystationService } from "../../services/paystation.service.ts";
 import {
   DEFAULT_SUBS_SETTINGS,
   SUBS_SETTING_KEYS,
   OPERATIVE_STATES,
+  addDays,
   decideFeature,
   evaluateSubscription,
   isFeatureKey,
@@ -105,9 +112,157 @@ const subSnapshot = (s: any) =>
     : null;
 const isUnique = (e: unknown) => (e as { code?: string })?.code === "P2002";
 
-export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; now?: () => Date } = {}) {
+export type SubscriptionGatewayName = "SSLCOMMERZ" | "EPS" | "PAYSTATION";
+const SUBSCRIPTION_GATEWAYS: readonly SubscriptionGatewayName[] = ["SSLCOMMERZ", "EPS", "PAYSTATION"];
+
+export type CallbackOutcome = "paid" | "failed" | "cancelled" | "pending" | "unknown";
+export type VerifyResult =
+  | { status: "paid"; gatewayRef: string | null; amount: string; detail?: Record<string, unknown> }
+  | { status: "failed" | "cancelled" }
+  | { status: "pending"; reason?: string };
+
+/**
+ * The gateway side of plan checkout. The default adapter talks to the
+ * admin-activated provider; tests inject a fake so the service stays DB-free.
+ */
+export interface SubscriptionGatewayAdapter {
+  /**
+   * The provider an admin has switched on (throws when none is active).
+   * `provider` is the stored provider row itself — EPS/PayStation read their
+   * API base URL from it, so passing only id/name breaks every call.
+   */
+  activeProvider(): Promise<{ id: string; name: string; provider: unknown; credential: unknown }>;
+  initiate(p: {
+    gateway: SubscriptionGatewayName;
+    provider: unknown;
+    credential: unknown;
+    tranId: string;
+    /** Two-decimal string, e.g. "1000.00". */
+    amount: string;
+    productName: string;
+    /** Base for the public callback routes, e.g. `${BACKEND_URL}/api/subscription-billing`. */
+    callbackBase: string;
+    customer: { name: string; email: string; phone: string };
+    reference: string;
+  }): Promise<{ redirectUrl: string }>;
+  verify(p: {
+    gateway: SubscriptionGatewayName;
+    tranId: string;
+    valId: string | null;
+    provider: unknown | null;
+    credential: unknown;
+  }): Promise<VerifyResult>;
+}
+
+const liveGateway: SubscriptionGatewayAdapter = {
+  async activeProvider() {
+    const { provider, credential } = await paymentGatewayService.getActiveProvider();
+    return { id: provider.id, name: provider.name, provider, credential };
+  },
+
+  async initiate(p) {
+    if (p.gateway === "SSLCOMMERZ") {
+      const r = await paymentService.createExternalSslcommerzSession({
+        tranId: p.tranId, amount: p.amount, productName: p.productName,
+        callbackBase: `${p.callbackBase}/sslcommerz`, customer: p.customer, reference: p.reference,
+      });
+      return { redirectUrl: r.gatewayPageURL };
+    }
+    if (p.gateway === "EPS") {
+      const r = await epsService.initializePayment(p.provider as never, p.credential as never, {
+        customerOrderId: p.reference, merchantTransactionId: p.tranId, transactionTypeId: 1, totalAmount: Number(p.amount),
+        successUrl: `${p.callbackBase}/eps/success`, failUrl: `${p.callbackBase}/eps/fail`, cancelUrl: `${p.callbackBase}/eps/cancel`,
+        customerName: p.customer.name || "Vendor", customerEmail: p.customer.email || "vendor@example.com", customerAddress: "Dhaka", customerCity: "Dhaka",
+        customerState: "Dhaka", customerPostcode: "1000", customerCountry: "Bangladesh", customerPhone: p.customer.phone || "01700000000",
+        productName: p.productName, ipAddress: "0.0.0.0",
+      });
+      return { redirectUrl: r.redirectUrl };
+    }
+    const r = await paystationService.initializePayment(p.provider as never, p.credential as never, {
+      invoiceNumber: p.tranId, amount: Number(p.amount), customerName: p.customer.name || "Vendor", customerPhone: p.customer.phone || "01700000000",
+      customerEmail: p.customer.email || "vendor@example.com", callbackUrl: `${p.callbackBase}/paystation/callback`, reference: p.reference, checkoutItems: p.productName,
+    });
+    return { redirectUrl: r.paymentUrl };
+  },
+
+  async verify({ gateway, tranId, valId, provider, credential }) {
+    if (gateway === "SSLCOMMERZ") {
+      let id = valId;
+      if (!id) {
+        const outcome = await paymentService.verifiedSslcommerzOutcome(tranId);
+        if (outcome.kind === "PAID") id = outcome.valId;
+        else if (outcome.kind === "FAILED") return { status: "failed" };
+        else if (outcome.kind === "CANCELLED") return { status: "cancelled" };
+        else return { status: "pending" };
+      }
+      let validation: any;
+      try {
+        validation = await paymentService.validatePayment(id);
+      } catch {
+        return { status: "pending" };
+      }
+      const mismatch = sslcommerzValidationMismatch(validation, { tranId, amount: validation.amount });
+      if (mismatch) return { status: "pending", reason: mismatch };
+      return {
+        status: "paid", gatewayRef: String(validation.bank_tran_id ?? id), amount: String(validation.amount),
+        detail: { gateway, val_id: id, amount: validation.amount, currency: validation.currency },
+      };
+    }
+    if (!provider || !credential) return { status: "pending" };
+    if (gateway === "EPS") {
+      let r;
+      try {
+        r = await epsService.checkTransactionStatus(provider as never, credential as never, tranId);
+      } catch {
+        return { status: "pending" };
+      }
+      if (r.status === "Success") return { status: "paid", gatewayRef: r.financialEntity ?? null, amount: String(r.totalAmount), detail: { gateway, status: r.status, amount: r.totalAmount } };
+      if (r.status === "Failed") return { status: "failed" };
+      if (r.status === "Cancelled") return { status: "cancelled" };
+      return { status: "pending" };
+    }
+    let r;
+    try {
+      r = await paystationService.checkTransactionStatus(provider as never, credential as never, tranId);
+    } catch {
+      return { status: "pending" };
+    }
+    if (r.status === "success") return { status: "paid", gatewayRef: r.trxId, amount: String(r.paymentAmount), detail: { gateway, status: r.status, amount: r.paymentAmount, method: r.paymentMethod } };
+    if (r.status === "failed") return { status: "failed" };
+    return { status: "pending" };
+  },
+};
+
+const gatewayNameOf = (name: unknown): SubscriptionGatewayName | null => {
+  const key = typeof name === "string" ? name.toUpperCase() : "";
+  return (SUBSCRIPTION_GATEWAYS as readonly string[]).includes(key) ? (key as SubscriptionGatewayName) : null;
+};
+const sameAmount = (a: unknown, b: unknown) => {
+  const x = Number(String(a)), y = Number(String(b));
+  return Number.isFinite(x) && Number.isFinite(y) && Math.abs(x - y) < 0.005;
+};
+
+/**
+ * Where the gateway sends the browser back. Normally the API itself, but EPS
+ * refuses plain-http callback URLs (its API answers "An error occured while
+ * initalizing the transaction"); its demo account only whitelists
+ * http://localhost:3000. In local development we therefore point EPS at the
+ * Next dev server, which proxies /api/subscription-billing to this API
+ * (next.config.ts, development only). Production uses an https BACKEND_URL.
+ */
+function callbackBaseFor(gw: SubscriptionGatewayName): string {
+  const backend = (process.env.BACKEND_URL ?? "").replace(/\/+$/, "");
+  if (!backend) throw new SubscriptionError("Payments are not configured", 503, "NOT_CONFIGURED");
+  if (gw !== "EPS" || backend.startsWith("https://")) return `${backend}/api/subscription-billing`;
+  const front = (process.env.FRONTEND_URL ?? "").replace(/\/+$/, "");
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(front)) return `${front}/api/subscription-billing`;
+  throw new SubscriptionError("EPS only accepts https payment callback URLs — set BACKEND_URL to a public https address.", 503, "NOT_CONFIGURED");
+}
+
+export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; now?: () => Date; gateway?: SubscriptionGatewayAdapter } = {}) {
   const db: SubsDb = deps.db ?? prisma;
   const txDb: SubsDb = deps.txDb ?? deps.db ?? prismaDirect;
+  const gateway = deps.gateway ?? liveGateway;
   const clock = deps.now ?? (() => new Date());
 
   let settingsCache: { at: number; value: SubsSettings } | null = null;
@@ -123,6 +278,10 @@ export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; no
       reminderDays: by.get(SUBS_SETTING_KEYS.reminderDays),
       changeStartsFrom: by.get(SUBS_SETTING_KEYS.changeStartsFrom),
       enforcement: by.get(SUBS_SETTING_KEYS.enforcement),
+      trialEnabled: by.get(SUBS_SETTING_KEYS.trialEnabled),
+      trialPackageId: by.get(SUBS_SETTING_KEYS.trialPackageId),
+      trialDays: by.get(SUBS_SETTING_KEYS.trialDays),
+      trialStart: by.get(SUBS_SETTING_KEYS.trialStart),
     });
     settingsCache = { at: Date.now(), value };
     return value;
@@ -134,7 +293,8 @@ export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; no
     const before = await getSettings({ fresh: true });
     await txDb.$transaction(async (tx: SubsDb) => {
       for (const [k, key] of Object.entries(SUBS_SETTING_KEYS) as [keyof SubsSettings, string][]) {
-        const value = String(v.value[k]);
+        const raw = v.value[k];
+        const value = raw === null || raw === undefined ? "" : String(raw);
         await tx.platformSettings.upsert({ where: { key }, update: { value }, create: { key, value, note: `Subscription setting: ${k}` } });
       }
       await tx.auditLog.create({ data: { action: "SUBS_SETTINGS_UPDATED", entity: "PlatformSettings", entityId: "subs.settings", oldData: before, newData: v.value, userId: actor.userId } });
@@ -479,7 +639,7 @@ export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; no
   }
 
   async function vendorExists(vendorId: string) {
-    const v = await db.vendor.findUnique({ where: { id: vendorId }, select: { id: true, storeName: true } });
+    const v = await db.vendor.findUnique({ where: { id: vendorId }, select: { id: true, storeName: true, email: true, user: { select: { phone: true, email: true } } } });
     if (!v) throw new SubscriptionError("Vendor not found", 404, "NOT_FOUND");
     return v;
   }
@@ -549,23 +709,6 @@ export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; no
     }
   }
 
-  /** Admin confirms a vendor's PENDING plan request (exactly once). */
-  async function confirmPayment(paymentId: string, input: any, actor: Actor) {
-    const reference = str(input?.reference, 120, "Reference", true)!;
-    const method = str(input?.method, 40, "Payment method");
-    const now = clock();
-    return txDb.$transaction(async (tx: SubsDb) => {
-      const p = await tx.subscriptionPayment.findUnique({ where: { id: paymentId } });
-      if (!p) throw new SubscriptionError("Payment not found", 404, "NOT_FOUND");
-      const claimed = await tx.subscriptionPayment.updateMany({ where: { id: paymentId, status: "PENDING" }, data: { status: "PAID", reference, recordedById: actor.userId, ...(method ? { method } : {}) } });
-      if (claimed.count !== 1) throw new SubscriptionError(`This payment is already ${String(p.status).toLowerCase()}`, 409, "ALREADY_PROCESSED");
-      const paid = await tx.subscriptionPayment.findUnique({ where: { id: paymentId } });
-      const subscription = await applyPaidPayment(tx, paid, actor, now);
-      await notifyVendor(tx, p.vendorId, "Subscription active", "Your FinixMart plan payment was confirmed and your plan is active.");
-      return { payment: await tx.subscriptionPayment.findUnique({ where: { id: paymentId } }), subscription };
-    });
-  }
-
   /** Close a payment without applying it (PENDING → CANCELLED / FAILED) or mark a PAID one REFUNDED (record only). */
   async function setPaymentStatus(paymentId: string, status: string, reasonRaw: unknown, actor: Actor) {
     const reason = reasonOf(reasonRaw);
@@ -621,15 +764,102 @@ export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; no
     });
   }
 
-  const extend = (vendorId: string, input: any, actor: Actor) => {
+  /**
+   * The automatic free trial an approved vendor gets once. Runs inside the
+   * caller's transaction when one is given (approval), so the trial and the
+   * approval commit together. Idempotent: a vendor that already has (or ever
+   * had) a plan, or a TRIAL event, is left untouched. Existing approved
+   * vendors are never re-granted — only approval/verification calls this.
+   */
+  async function grantAutoTrial(vendorId: string, opts: { tx?: SubsDb; at?: Date; origin?: string } = {}) {
+    const settings = await getSettings();
+    if (!settings.trialEnabled || !settings.trialPackageId) return null;
+    const now = opts.at ?? clock();
+    const pkg = await db.subscriptionPackage.findUnique({ where: { id: settings.trialPackageId }, select: { id: true, name: true, status: true } });
+    if (!pkg || pkg.status === "ARCHIVED") {
+      console.warn(`[subscriptions] automatic trial skipped for ${vendorId}: trial plan ${settings.trialPackageId} is missing or archived`);
+      return null;
+    }
+
+    const run = async (tx: SubsDb) => {
+      const [sub, trialEvent, vendor] = await Promise.all([
+        tx.vendorSubscription.findUnique({ where: { vendorId } }),
+        tx.vendorSubscriptionEvent.findFirst({ where: { vendorId, kind: "TRIAL_GRANTED" }, select: { id: true } }),
+        tx.vendor.findUnique({ where: { id: vendorId }, select: { createdAt: true } }),
+      ]);
+      if (trialEvent) return null; // already granted once — never a second trial
+      if (sub && (sub.source === "TRIAL" || sub.packageId || (sub.status && sub.status !== "EXPIRED"))) return null;
+
+      const registration = vendor?.createdAt ? new Date(vendor.createdAt) : null;
+      let start = settings.trialStart === "REGISTRATION" && registration ? registration : now;
+      let expiresAt = new Date(addDays(start, settings.trialDays));
+      // A late approval must not hand out an already-finished trial.
+      if (expiresAt <= now) {
+        start = now;
+        expiresAt = new Date(addDays(now, settings.trialDays));
+      }
+      const created = await writeSubscription(
+        tx,
+        vendorId,
+        {
+          packageId: pkg.id, cycleId: null, status: "ACTIVE", source: "TRIAL",
+          startedAt: start, expiresAt, amountPaid: null, offerId: null, suspendedReason: null, cancelledAt: null, isActive: true,
+        },
+        { kind: "TRIAL_GRANTED", actor: null, reason: opts.origin ?? "Automatic free trial" },
+      );
+      await notifyVendor(tx, vendorId, "Free trial started", `Your ${pkg.name} trial is active until ${expiresAt.toISOString().slice(0, 10)}. Explore everything your plan includes.`);
+      return created;
+    };
+
+    return opts.tx ? run(opts.tx) : txDb.$transaction(run);
+  }
+
+  /**
+   * Admin extends a subscription (or starts/reactivates a trial) by N days from
+   * whichever is later: the current end, or now. Reason required; the before/
+   * after snapshot, admin id and timestamp land in the event + audit rows.
+   */
+  async function extend(vendorId: string, input: any, actor: Actor) {
+    await vendorExists(vendorId);
     const days = intOf(input?.days, 1, 3650, "Days");
-    return mutateExisting(vendorId, "EXTENDED", actor, input?.reason, (sub, now) => {
-      if (sub.status === "CANCELLED") throw new SubscriptionError("A cancelled subscription can't be extended; activate a plan instead", 409, "INVALID_STATE");
-      if (!sub.expiresAt) throw new SubscriptionError("This subscription has no end date", 409, "INVALID_STATE");
-      const base = sub.expiresAt > now ? sub.expiresAt : now;
-      return { expiresAt: new Date(base.getTime() + days * DAY), ...(sub.status === "EXPIRED" ? { status: "ACTIVE" } : {}) };
+    const reason = reasonOf(input?.reason);
+    const now = clock();
+    const settings = await getSettings();
+
+    return txDb.$transaction(async (tx: SubsDb) => {
+      const sub = await tx.vendorSubscription.findUnique({ where: { vendorId } });
+      const active = sub && sub.status && sub.packageId;
+      if (active) {
+        if (sub.status === "CANCELLED") throw new SubscriptionError("A cancelled subscription can't be extended; activate a plan instead", 409, "INVALID_STATE");
+        if (!sub.expiresAt) throw new SubscriptionError("This subscription has no end date", 409, "INVALID_STATE");
+        const base = sub.expiresAt > now ? sub.expiresAt : now;
+        const updated = await writeSubscription(tx, vendorId, { expiresAt: new Date(addDays(base, days)), ...(sub.status === "EXPIRED" ? { status: "ACTIVE" } : {}) }, { kind: "EXTENDED", actor, reason });
+        await notifyVendor(tx, vendorId, "Subscription extended", `FinixMart added ${days} day${days === 1 ? "" : "s"} — your plan is now valid until ${new Date(updated.expiresAt).toISOString().slice(0, 10)}.`);
+        return updated;
+      }
+
+      // No usable plan (NONE / placeholder row): reactivate as a trial on the
+      // plan admin configured, without creating a second subscription.
+      const packageId = str(input?.packageId, 64, "Plan") ?? settings.trialPackageId;
+      if (!packageId) throw new SubscriptionError("This vendor has no plan. Choose the trial plan in Subscription settings, or activate a plan first.", 422, "NO_TRIAL_PLAN");
+      const pkg = await tx.subscriptionPackage.findUnique({ where: { id: packageId }, select: { id: true, name: true, status: true } });
+      if (!pkg || pkg.status !== "PUBLISHED") throw new SubscriptionError("The trial plan must be a published plan", 422, "PLAN_UNAVAILABLE");
+      const existingTrial = await tx.vendorSubscriptionEvent.findFirst({ where: { vendorId, kind: "TRIAL_GRANTED" }, select: { id: true } });
+      const startsAt = sub?.expiresAt && sub.expiresAt > now ? sub.expiresAt : now;
+      const expiresAt = new Date(addDays(startsAt, days));
+      const created = await writeSubscription(
+        tx,
+        vendorId,
+        {
+          packageId: pkg.id, cycleId: null, status: "ACTIVE", source: "TRIAL", startedAt: startsAt, expiresAt,
+          amountPaid: null, offerId: null, suspendedReason: null, cancelledAt: null, isActive: true,
+        },
+        { kind: existingTrial ? "EXTENDED" : "TRIAL_GRANTED", actor, reason: `${existingTrial ? "Trial extended" : "Trial granted"}: ${reason}` },
+      );
+      await notifyVendor(tx, vendorId, "Trial started", `FinixMart gave your store ${days} day${days === 1 ? "" : "s"} of ${pkg.name} access, until ${expiresAt.toISOString().slice(0, 10)}.`);
+      return created;
     });
-  };
+  }
   const suspend = (vendorId: string, input: any, actor: Actor) =>
     mutateExisting(vendorId, "SUSPENDED", actor, input?.reason, (sub) => {
       if (sub.status === "SUSPENDED") throw new SubscriptionError("Already suspended", 409, "INVALID_STATE");
@@ -782,10 +1012,9 @@ export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; no
   async function overview() {
     const now = clock();
     const settings = await getSettings();
-    const [subs, paid, pending, offers, packages] = await Promise.all([
+    const [subs, paid, offers, packages] = await Promise.all([
       db.vendorSubscription.findMany({ where: { status: { not: null } }, select: { status: true, packageId: true, expiresAt: true, graceDays: true, source: true, amountPaid: true, cycleId: true } }),
       db.subscriptionPayment.findMany({ where: { status: "PAID", createdAt: { gte: new Date(now.getTime() - 366 * DAY) } }, select: { amount: true, createdAt: true, packageId: true } }),
-      db.subscriptionPayment.count({ where: { status: "PENDING" } }),
       db.vendorSubscriptionOffer.count({ where: { status: "ACTIVE", endsAt: { gt: now } } }),
       db.subscriptionPackage.findMany({ select: { id: true, name: true, color: true, status: true } }),
     ]);
@@ -817,7 +1046,7 @@ export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; no
     }
     const thisMonth = months[months.length - 1].revenue;
     return {
-      totals: { active: states.ACTIVE + states.GRACE, grace: states.GRACE, expired: states.EXPIRED, suspended: states.SUSPENDED, cancelled: states.CANCELLED, trials, expiringSoon, pendingPayments: pending, activeOffers: offers, revenueThisMonth: thisMonth, revenue12m: months.reduce((s, m) => s.plus(money(m.revenue)), money(0)).toFixed(2) },
+      totals: { active: states.ACTIVE + states.GRACE, grace: states.GRACE, expired: states.EXPIRED, suspended: states.SUSPENDED, cancelled: states.CANCELLED, trials, expiringSoon, activeOffers: offers, revenueThisMonth: thisMonth, revenue12m: months.reduce((s, m) => s.plus(money(m.revenue)), money(0)).toFixed(2) },
       revenueByMonth: months,
       byPackage: packages.map((p: any) => ({ ...p, activeSubscribers: byPackage.get(p.id) ?? 0, revenue12m: (revenueByPackage.get(p.id) ?? money(0)).toFixed(2) })),
       plans: { published: packages.filter((p: any) => p.status === "PUBLISHED").length, draft: packages.filter((p: any) => p.status === "DRAFT").length, archived: packages.filter((p: any) => p.status === "ARCHIVED").length },
@@ -931,12 +1160,11 @@ export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; no
   async function vendorCurrent(vendorId: string) {
     const now = clock();
     const { sub, evaluation, settings } = await evaluationFor(vendorId, now);
-    const [pkg, cycle, offers, entitlements, pending] = await Promise.all([
+    const [pkg, cycle, offers, entitlements] = await Promise.all([
       sub?.packageId ? db.subscriptionPackage.findUnique({ where: { id: sub.packageId }, select: { id: true, name: true, color: true, icon: true } }) : null,
       sub?.cycleId ? db.subscriptionCycle.findUnique({ where: { id: sub.cycleId }, select: { id: true, name: true, months: true } }) : null,
       db.vendorSubscriptionOffer.findMany({ where: { vendorId, status: "ACTIVE", endsAt: { gt: now } }, include: { package: { select: { name: true } }, feature: { select: { name: true } } }, orderBy: { endsAt: "asc" } }),
       entitlementsFor(vendorId),
-      db.subscriptionPayment.findMany({ where: { vendorId, status: "PENDING" }, include: { package: { select: { name: true } }, cycle: { select: { name: true } } } }),
     ]);
     return {
       evaluation,
@@ -946,7 +1174,6 @@ export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; no
       cycle,
       offers: offers.map((o: any) => ({ id: o.id, kind: o.kind, value: o.value === null ? null : String(o.value), startsAt: iso(o.startsAt), endsAt: iso(o.endsAt), planName: o.package?.name ?? null, featureName: o.feature?.name ?? null, afterExpiry: o.afterExpiry, live: offerIsLive(o, now) })),
       entitlements,
-      pendingRequests: pending,
     };
   }
 
@@ -959,41 +1186,211 @@ export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; no
     });
 
   /**
-   * The vendor asks for a plan. A price of ৳0 (free tier, 100% offer) starts
-   * right away; anything else becomes ONE pending request per plan + cycle for
-   * FinixMart to confirm after payment. Nothing is charged here.
+   * The vendor buys a plan. The price comes from the server-side quote; a ৳0
+   * price (free tier, 100% offer) starts right away. Anything else opens a
+   * PENDING payment and hands the vendor to the gateway the admin has
+   * activated. The plan starts only when the gateway's own API verifies the
+   * payment (handlePaymentCallback) — there is no request/approval step.
    */
-  async function vendorRequestPlan(vendorId: string, input: any) {
-    const { pkg, cycle, quote: q } = await quoteFor(vendorId, input?.packageId, input?.cycleId);
+  async function startCheckout(vendorId: string, input: any) {
+    const packageId = str(input?.packageId, 64, "Plan", true)!;
+    const cycleId = str(input?.cycleId, 64, "Billing cycle", true)!;
+    const vendor = await vendorExists(vendorId);
+    const { pkg, cycle, quote: q } = await quoteFor(vendorId, packageId, cycleId);
     const now = clock();
-    const method = str(input?.method, 40, "Payment method") ?? "MANUAL";
-    const reference = str(input?.reference, 120, "Reference");
+
     if (money(q.finalPrice).isZero()) {
       return txDb.$transaction(async (tx: SubsDb) => {
         const payment = await tx.subscriptionPayment.create({
-          data: { vendorId, packageId: pkg.id, cycleId: cycle.id, amount: "0", listAmount: q.listPrice, status: "PAID", method: "FREE", offerId: q.offerId, idempotencyKey: `FREE:${vendorId}:${randomUUID()}`, note: "No charge" },
+          data: { vendorId, packageId: pkg.id, cycleId: cycle.id, amount: "0", listAmount: q.listPrice, currency: "BDT", status: "PAID", method: "FREE", offerId: q.offerId, idempotencyKey: `FREE:${vendorId}:${randomUUID()}`, note: "No charge" },
         });
         const subscription = await applyPaidPayment(tx, payment, null, now);
-        return { status: "ACTIVE", payment, subscription };
+        await notifyVendor(tx, vendorId, "Subscription active", `Your ${pkg.name} plan is active until ${subscription.expiresAt ? new Date(subscription.expiresAt).toISOString().slice(0, 10) : "further notice"}.`);
+        return { status: "ACTIVE" as const, payment, subscription };
       });
     }
-    const existing = await db.subscriptionPayment.findFirst({ where: { vendorId, packageId: pkg.id, cycleId: cycle.id, status: "PENDING" } });
-    if (existing) return { status: "PENDING", payment: existing, duplicate: true };
-    return txDb.$transaction(async (tx: SubsDb) => {
-      const payment = await tx.subscriptionPayment.create({
-        data: { vendorId, packageId: pkg.id, cycleId: cycle.id, amount: q.finalPrice, listAmount: q.listPrice, status: "PENDING", method, reference, offerId: q.offerId, idempotencyKey: `REQ:${vendorId}:${randomUUID()}` },
-      });
-      // Admins see pending requests on the subscription dashboard (Notification has no admin target).
-      await tx.auditLog.create({ data: { action: "SUBS_PLAN_REQUESTED", entity: "SubscriptionPayment", entityId: payment.id, newData: { vendorId, packageId: pkg.id, cycleId: cycle.id, amount: q.finalPrice }, userId: null } });
-      return { status: "PENDING", payment, duplicate: false };
+
+    const recentPending = await db.subscriptionPayment.count({ where: { vendorId, status: "PENDING", createdAt: { gte: new Date(now.getTime() - 30 * 60_000) } } });
+    if (recentPending >= 5) throw new SubscriptionError("Too many unfinished payment attempts — please wait a few minutes", 429, "TOO_MANY_ATTEMPTS");
+
+    let active: Awaited<ReturnType<SubscriptionGatewayAdapter["activeProvider"]>>;
+    try {
+      active = await gateway.activeProvider();
+    } catch {
+      throw new SubscriptionError("Online payment isn't available right now. Ask FinixMart to activate a payment gateway.", 503, "NO_GATEWAY");
+    }
+    const gw = gatewayNameOf(active.name);
+    if (!gw) throw new SubscriptionError("The active payment gateway can't take subscription payments yet", 409, "GATEWAY_UNSUPPORTED");
+
+    const callbackBase = callbackBaseFor(gw);
+
+    const digits = `${now.getTime()}${String(randomInt(0, 1_000_000)).padStart(6, "0")}`;
+    const tranId = gw === "EPS" ? digits : `SUBPLAN${digits}`;
+    const amount = money(q.finalPrice).toFixed(2);
+    const payment = await db.subscriptionPayment.create({
+      data: {
+        vendorId, packageId: pkg.id, cycleId: cycle.id, amount, listAmount: q.listPrice, currency: "BDT",
+        status: "PENDING", method: gw, reference: tranId, offerId: q.offerId, idempotencyKey: `CHECKOUT:${vendorId}:${randomUUID()}`,
+      },
     });
+
+    try {
+      const { redirectUrl } = await gateway.initiate({
+        gateway: gw, provider: active.provider, credential: active.credential,
+        tranId, amount, productName: `FinixMart plan — ${pkg.name}`,
+        callbackBase,
+        customer: { name: vendor.storeName ?? "Vendor", email: vendor.email ?? vendor.user?.email ?? "", phone: vendor.user?.phone ?? "" },
+        reference: payment.id,
+      });
+      return {
+        status: "REDIRECT" as const, tranId, redirectUrl, amount, currency: "BDT", gateway: gw,
+        plan: { id: pkg.id, name: pkg.name, cycleName: cycle.name },
+      };
+    } catch (e) {
+      const why = String((e as Error)?.message ?? e);
+      console.error(`[subscriptions] checkout start failed (gateway=${gw}, provider=${active.id}, tranId=${tranId}): ${why}`);
+      await db.subscriptionPayment.updateMany({
+        where: { id: payment.id, status: "PENDING" },
+        data: { status: "FAILED", note: `Gateway start failed: ${why.slice(0, 300)}` },
+      });
+      // Outside production the reason is surfaced so a misconfigured gateway
+      // can be diagnosed from the vendor's screen; production stays generic.
+      const detail = process.env.NODE_ENV === "production" ? "" : ` Reason: ${why.slice(0, 200)}`;
+      throw new SubscriptionError(`The payment gateway could not start the payment. Please try again.${detail}`, 502, "GATEWAY_ERROR");
+    }
   }
 
-  /** The vendor withdraws its own pending request. */
-  async function vendorCancelRequest(vendorId: string, paymentId: string) {
-    const res = await db.subscriptionPayment.updateMany({ where: { id: paymentId, vendorId, status: "PENDING" }, data: { status: "CANCELLED", note: "Withdrawn by the vendor" } });
-    if (res.count !== 1) throw new SubscriptionError("No pending request found", 404, "NOT_FOUND");
-    return { ok: true };
+  async function markUnpaid(paymentId: string, status: "FAILED" | "CANCELLED", why: string): Promise<CallbackOutcome> {
+    // Only ever PENDING → FAILED/CANCELLED; a paid payment is never downgraded.
+    await db.subscriptionPayment.updateMany({ where: { id: paymentId, status: "PENDING" }, data: { status, note: why.slice(0, 500) } });
+    return status === "FAILED" ? "failed" : "cancelled";
+  }
+
+  async function noteMismatch(paymentId: string, why: string): Promise<CallbackOutcome> {
+    // Money may have moved but doesn't match this attempt: leave it PENDING for
+    // reconciliation and record why. Never applied automatically.
+    await db.subscriptionPayment.updateMany({ where: { id: paymentId, status: "PENDING" }, data: { note: `verification mismatch: ${why}`.slice(0, 500) } });
+    return "pending";
+  }
+
+  /**
+   * Every gateway callback lands here. The posted status is only a claim: the
+   * gateway's own API decides. Idempotent — a PAID row is returned as "paid"
+   * without touching the subscription again.
+   */
+  async function handlePaymentCallback(gatewayRaw: unknown, tranIdRaw: unknown, opts: { valId?: unknown } = {}): Promise<CallbackOutcome> {
+    const gw = gatewayNameOf(gatewayRaw);
+    const tranId = typeof tranIdRaw === "string" ? tranIdRaw.trim() : "";
+    if (!gw || !tranId || tranId.length > 64) return "unknown";
+    const payment = await db.subscriptionPayment.findFirst({ where: { reference: tranId, method: gw } });
+    if (!payment) return "unknown";
+    return settleVerified(gw, payment, typeof opts.valId === "string" && opts.valId ? opts.valId : null);
+  }
+
+  /** The shared "ask the gateway, then apply" step used by callbacks and sync. */
+  async function settleVerified(gw: SubscriptionGatewayName, payment: any, valId: string | null): Promise<CallbackOutcome> {
+    if (payment.status === "PAID" || payment.status === "REFUNDED") return "paid";
+    const tranId = String(payment.reference);
+
+    let provider: unknown = null;
+    let credential: unknown = null;
+    if (gw !== "SSLCOMMERZ") {
+      // The row stores the gateway name, not a provider FK (no schema change),
+      // so verify with the provider active now and refuse if it has changed.
+      let active: Awaited<ReturnType<SubscriptionGatewayAdapter["activeProvider"]>>;
+      try {
+        active = await gateway.activeProvider();
+      } catch {
+        return "pending";
+      }
+      if (gatewayNameOf(active.name) !== gw) return noteMismatch(payment.id, `a callback for ${gw} arrived while ${active.name} is the active gateway`);
+      provider = active.provider;
+      credential = active.credential;
+    }
+
+    let result: VerifyResult;
+    try {
+      result = await gateway.verify({ gateway: gw, tranId, valId, provider, credential });
+    } catch {
+      return "pending";
+    }
+    if (result.status === "failed" || result.status === "cancelled") return markUnpaid(payment.id, result.status === "failed" ? "FAILED" : "CANCELLED", `${gw} reported ${result.status}`);
+    if (result.status === "pending") return result.reason ? noteMismatch(payment.id, result.reason) : "pending";
+    if (result.status !== "paid") return "pending";
+    if (!sameAmount(result.amount, payment.amount)) return noteMismatch(payment.id, `amount ${result.amount} does not match ${payment.amount}`);
+    return applyVerifiedPayment(tranId, gw, result.gatewayRef, result.detail);
+  }
+
+  /**
+   * Re-checks the vendor's recent unfinished online payments with the gateway.
+   * Gateways sometimes redirect without the parameter that identifies the row
+   * (or the browser loses the redirect), leaving money moved but the row
+   * PENDING. Only the gateway's own API can mark one paid, so this is the same
+   * verification a callback performs — never trusts the request.
+   */
+  async function syncPendingPayments(vendorId: string) {
+    const since = new Date(clock().getTime() - 24 * 60 * 60_000);
+    const rows = await db.subscriptionPayment.findMany({
+      where: { vendorId, status: "PENDING", method: { in: [...SUBSCRIPTION_GATEWAYS] }, createdAt: { gte: since } },
+      orderBy: { createdAt: "desc" },
+      take: 5,
+    });
+    let applied = 0;
+    for (const row of rows) {
+      const gw = gatewayNameOf(row.method);
+      if (!gw || !row.reference) continue;
+      try {
+        if ((await settleVerified(gw, row, null)) === "paid") applied++;
+      } catch {
+        // One row's verification failing must not block the others.
+      }
+    }
+    return { checked: rows.length, applied };
+  }
+
+  /**
+   * Idempotent activation of a VERIFIED payment: the conditional PENDING /
+   * FAILED / CANCELLED → PAID flip and the unique idempotency key each stop a
+   * double apply. A concurrent subscription change (version conflict) rolls
+   * the attempt back and is retried; if every attempt conflicts the money
+   * stays recorded as PENDING for the next callback to apply. The reference
+   * (the gateway's transaction id) is never rewritten — it is the lookup key.
+   */
+  async function applyVerifiedPayment(tranId: string, gw: SubscriptionGatewayName, gatewayRef: string | null, detail?: Record<string, unknown>): Promise<CallbackOutcome> {
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      const outcome = await applyVerifiedOnce(tranId, gw, gatewayRef, detail);
+      if (outcome !== "conflict") return outcome;
+    }
+    await db.subscriptionPayment.updateMany({
+      where: { reference: tranId, status: "PENDING" },
+      data: { note: "Payment verified by the gateway but not applied yet: the subscription changed at the same moment. The next callback will apply it." },
+    });
+    return "pending";
+  }
+
+  async function applyVerifiedOnce(tranId: string, gw: SubscriptionGatewayName, gatewayRef: string | null, detail?: Record<string, unknown>): Promise<CallbackOutcome | "conflict"> {
+    try {
+      return await txDb.$transaction(async (tx: SubsDb) => {
+        const p = await tx.subscriptionPayment.findFirst({ where: { reference: tranId } });
+        if (!p) return "unknown" as const;
+        if (p.status === "PAID" || p.status === "REFUNDED") return "paid" as const;
+        const now = clock();
+        const flipped = await tx.subscriptionPayment.updateMany({
+          where: { id: p.id, status: { in: ["PENDING", "FAILED", "CANCELLED"] } },
+          data: { status: "PAID", note: [p.note, `Verified by ${gw}${gatewayRef ? ` (${gatewayRef})` : ""}`].filter(Boolean).join(" · ").slice(0, 1000) },
+        });
+        if (flipped.count !== 1) return "paid" as const;
+        const paid = await tx.subscriptionPayment.findUnique({ where: { id: p.id } });
+        const subscription = await applyPaidPayment(tx, paid, null, now);
+        const pkg = await tx.subscriptionPackage.findUnique({ where: { id: paid.packageId } });
+        await tx.auditLog.create({ data: { action: "SUBS_PAYMENT_VERIFIED", entity: "SubscriptionPayment", entityId: p.id, newData: { gateway: gw, gatewayRef, ...detail }, userId: null } });
+        await notifyVendor(tx, p.vendorId, "Subscription active", `Your payment was verified and your ${pkg?.name ?? ""} plan is active until ${subscription.expiresAt ? new Date(subscription.expiresAt).toISOString().slice(0, 10) : "further notice"}.`);
+        return "paid" as const;
+      });
+    } catch (e) {
+      if (e instanceof SubscriptionError && e.code === "CONFLICT") return "conflict";
+      throw e;
+    }
   }
 
   // ─── jobs ────────────────────────────────────────────────────────────────
@@ -1032,17 +1429,12 @@ export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; no
         if (claimed.count !== 1) return;
         let message = "Your special offer has ended.";
         const result: Record<string, unknown> = { afterExpiry: o.afterExpiry };
-        if (o.afterExpiry === "SWITCH_PLAN" && o.afterExpiryPackageId && o.status === "ACTIVE") {
-          const target = await tx.subscriptionPackage.findUnique({ where: { id: o.afterExpiryPackageId }, include: { prices: { where: { isActive: true }, include: { cycle: true } } } });
-          const price = target?.status === "PUBLISHED" ? target.prices.filter((p: any) => p.cycle?.isActive).sort((a: any, b: any) => a.cycle.months - b.cycle.months)[0] : null;
-          if (price) {
-            const q = quote(price, [], target.id, price.cycleId, now);
-            const pending = await tx.subscriptionPayment.create({
-              data: { vendorId: o.vendorId, packageId: target.id, cycleId: price.cycleId, amount: q.finalPrice, listAmount: q.listPrice, status: "PENDING", method: "MANUAL", idempotencyKey: `OFFER_SWITCH:${o.id}`, note: "Opened when a special offer ended. Not charged; confirm after payment." },
-            });
-            result.pendingPaymentId = pending.id;
-            message = `Your special offer has ended. A ${target.name} plan request for ৳${q.finalPrice} is waiting. Nothing is charged until you pay.`;
-          } else result.skipped = "target plan not sellable";
+        if (o.afterExpiry === "SWITCH_PLAN" && o.afterExpiryPackageId) {
+          // Never opens an unpaid request or changes the plan: the vendor
+          // chooses (and pays for) another plan themselves.
+          const target = await tx.subscriptionPackage.findUnique({ where: { id: o.afterExpiryPackageId }, select: { name: true, status: true } });
+          result.targetPlan = target?.status === "PUBLISHED" ? target.name : null;
+          message = `Your special offer has ended. You can choose another plan from Subscription whenever you are ready — nothing is charged until you pay.`;
         } else if (o.afterExpiry === "PREVIOUS_SUBSCRIPTION") message = "Your special offer has ended. Your own plan (if any) continues as before.";
         else if (o.afterExpiry === "NORMAL_PRICE") message = "Your special offer has ended. Plans are back to their normal price.";
         else if (o.afterExpiry === "DISABLE_FEATURE") message = "Your free feature access has ended.";
@@ -1077,11 +1469,12 @@ export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; no
     listFeatures, createFeature, updateFeature,
     listCycles, createCycle, updateCycle,
     listPackages, getPackage, createPackage, updatePackage, duplicatePackage, setPackageStatus, setPackageFeatures, setPackagePrices,
-    quoteFor, searchVendors, recordPayment, confirmPayment, setPaymentStatus, activate, extend, suspend, restore, cancel, listSubscriptions, vendorDetailForAdmin,
+    quoteFor, searchVendors, recordPayment, setPaymentStatus, activate, extend, suspend, restore, cancel, listSubscriptions, vendorDetailForAdmin,
+    grantAutoTrial,
     createOffer, setOfferStatus, listOffers,
     listPayments, overview,
     entitlementFor, entitlementsFor, consumeUsage,
-    vendorPlans, vendorCurrent, vendorPayments, vendorRequestPlan, vendorCancelRequest,
+    vendorPlans, vendorCurrent, vendorPayments, startCheckout, handlePaymentCallback, syncPendingPayments,
     runExpirySweep, runOfferExpiry, runRenewalReminders,
     defaults: DEFAULT_SUBS_SETTINGS,
   };

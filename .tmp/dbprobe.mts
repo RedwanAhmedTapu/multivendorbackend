@@ -1,0 +1,12 @@
+import { PrismaClient } from "@prisma/client";
+const p = new PrismaClient();
+const files = await p.storageFile.findMany({ select: { id:true, vendorId:true, fileKey:true, r2Url:true, fileType:true, isActive:true, createdAt:true } , orderBy:{createdAt:'desc'} });
+console.log('storageFile rows:', files.length);
+for (const f of files.slice(0,40)) console.log(f.isActive?'A':'D', f.fileType, f.vendorId.slice(-6), f.r2Url);
+console.log('--- decorations ---');
+const decs = await p.storeDecoration.findMany({ select: { id:true, vendorId:true, name:true, status:true, isDefault:true, _count:{select:{components:true}} } });
+for (const d of decs) console.log(d.vendorId.slice(-6), d.status, 'default='+d.isDefault, 'comps='+d._count.components, d.name);
+console.log('--- banner customization ---');
+const bc = await p.storeBannerCustomization.findMany({ select:{ vendorId:true, bannerImage:true } });
+for (const b of bc) console.log(b.vendorId.slice(-6), b.bannerImage);
+await p.$disconnect();

@@ -168,6 +168,18 @@ router.patch(
 );
 
 /**
+ * Resume a refund stuck in APPROVED/PROCESSING (failed or interrupted
+ * execution). All execution steps are idempotent; ONLINE refunds never
+ * re-call the gateway once a refund reference exists.
+ * POST /api/admin-orders/refunds/:refundId/process
+ * Body: { isGoodwill?: boolean }
+ */
+router.post(
+  "/refunds/:refundId/process",
+  AdminOrderController.processApprovedRefund
+);
+
+/**
  * Reject a return/refund request
  * PATCH /api/admin-orders/refunds/:refundId/reject
  * Body: { reason: string }

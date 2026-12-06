@@ -1,0 +1,234 @@
+URL: http://localhost:3000/admin-dashboard/commission
+FAILED: 
+
+FinixMart
+ADMIN DASHBOARD
+Dashboard
+Account Security
+Vendors
+All Vendors
+Vendor Payouts
+Commission
+Performance
+Customers
+All Customers
+Customer Reviews
+Live Chat
+Employees
+My HR
+Orders
+All Orders
+Review Queue
+Payment Reconciliation
+Refunds
+Accounting
+Categories
+Categories
+Bulk Categories
+Add Brand
+Brand Management
+Products
+All Products
+Product Recommendations
+Locations
+Courier & Shipping
+Providers
+Credentials
+Location Sync
+Mapping
+Pickup Stores
+Offers & Coupons
+All Offers
+Add Offer
+Promotions & Programmes
+Email & SMS Campaigns
+Advertisements
+Subscriptions & Memberships
+Plans & Subscriptions
+Agents
+Settings
+Themes & Layouts
+Product Card Design
+Global Color Palette
+Content
+Banners
+Campaign
+Blogs
+FAQ
+RA
+Redwan Ahmed
+01951959919
+ADMIN
+Session Active
+Logout
+FinixMart
+/
+Admin
+/
+Settings
+/
+Commission
+Back to Settings
+Commission
+
+Platform rates in percent — global, per vendor and badge-wise. Every change is appended to history.
+
+Overview
+Global
+Vendor Specific
+Badge Wise
+Rate Checker
+
+EFFECTIVE AVG RATE
+
+5.36%
+
+7 vendors
+
+VENDOR OVERRIDES
+
+1
+
+Vendors with category overrides
+
+BADGE RULES
+
+2
+
+Active rules
+
+LAST RATE CHANGE
+
+05 Dec, 17:51
+
+Append-only history
+
+Vendor effective rates
+VENDOR	BADGE	SOURCE	EFFECTIVE	HISTORY
+
+
+[TEST] Vendor Two Store
+
+0 override(s)
+
+	—	Global default	10%	
+View
+
+
+1c14-v-1791127883802
+
+0 override(s)
+
+	Silver	Vendor override / adjustment	0%	
+View
+
+
+1c14-v-1791126989160
+
+0 override(s)
+
+	—	Vendor override / adjustment	10.2%	
+View
+
+
+1c14-v-1791126791002
+
+0 override(s)
+
+	Silver	Vendor override / adjustment	0%	
+View
+
+
+1c14-v-1791125418367
+
+0 override(s)
+
+	Platn	Vendor override / adjustment	7.14%	
+View
+
+
+0 override(s)
+
+	Silver	Vendor override / adjustment	0%	
+View
+
+
+Finixmart
+
+2 override(s)
+
+	—	Vendor override / adjustment	10.2%	
+View
+Page 1 of 1
+Prev
+Next
+Recent rate changes
+Vendor
+↓ 0.14
+
+7.14% → 7%
+
+05 Dec, 17:51 · MANUAL
+
+Vendor
+↑ 0.14
+
+7% → 7.14%
+
+05 Dec, 17:51 · MANUAL
+
+Vendor
+—
+
+8% → —
+
+05 Dec, 17:51 · MANUAL
+
+Vendor
+↑ 1.00
+
+7% → 8%
+
+05 Dec, 17:51 · MANUAL
+
+Vendor
+—
+
+8% → —
+
+05 Dec, 17:50 · MANUAL
+
+Vendor × category
+—
+
+3% → —
+
+05 Dec, 17:49 · MANUAL
+
+Vendor × category
+↓ 7.00
+
+10% → 3%
+
+05 Dec, 17:49 · MANUAL
+
+Vendor × category
+↑ 7.00
+
+3% → 10%
+
+05 Dec, 17:49 · MANUAL
+
+Vendor × category
+↓ 5.00
+
+8% → 3%
+
+05 Dec, 17:49 · MANUAL
+
+Vendor
+↓ 2.00
+
+10% → 8%
+
+05 Dec, 17:49 · MANUAL

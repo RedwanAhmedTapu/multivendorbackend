@@ -519,7 +519,8 @@ export class CartWishService {
     _sessionId: string,
     userAddressId: string,
     _codEnabled: boolean = false,
-    _selectedItemIds?: string[]
+    _selectedItemIds?: string[],
+    voucherCode?: string | null
   ) {
     if (!userAddressId) {
       throw new Error("User address ID is required");
@@ -553,6 +554,8 @@ export class CartWishService {
     const { quote } = await buildCheckoutQuote(prisma, {
       userAddressId,
       userLocationId: address.locationId,
+      userId,
+      voucherCode,
       lines: cart.cart_items.map((l) => ({
         cartItemId: l.id,
         variantId: l.variantId,

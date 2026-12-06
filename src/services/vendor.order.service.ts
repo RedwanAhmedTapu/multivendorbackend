@@ -2,6 +2,8 @@ import { prisma } from "../config/prisma.ts";
 import type { OrderStatus, CourierShipmentKind } from "@prisma/client";
 import { Decimal } from "@prisma/client/runtime/library";
 import courierService, { BOOKING_PENDING } from "./courier.service.ts";
+import { getActiveEnvironment } from "../modules/courier/active-environment.ts";
+import { setCourierOrderEnvironment } from "./order-environment.ts";
 import { lockOrderForReservation, orderReservationIntact } from "./order-reservation.ts";
 
 import {
@@ -795,13 +797,22 @@ export const VendorOrderService = {
     // Map existing non-cancelled courier orders by their warehouseId, so we
     // can skip re-booking a warehouse that was already booked in a prior
     // (possibly crashed) attempt.
+    //
+    // Multi-consignment rule: reuse is ONLY valid while the VendorOrder is
+    // still PACKAGING — i.e. a booking succeeded but the stock-dispatch
+    // transaction never ran (crash window). Once the VendorOrder is SHIPPED,
+    // every live consignment's manifest is fixed; any quantity still pending
+    // (partial take, later allocation, second shipment) must go on a NEW
+    // consignment with the next consignmentNo.
     const existingByWarehouse = new Map<
       string,
       (typeof vendorOrder.courierOrders)[number]
     >();
-    for (const co of vendorOrder.courierOrders) {
-      if (co.warehouseId && !existingByWarehouse.has(co.warehouseId)) {
-        existingByWarehouse.set(co.warehouseId, co);
+    if (vendorOrder.status === "PACKAGING") {
+      for (const co of vendorOrder.courierOrders) {
+        if (co.warehouseId && !existingByWarehouse.has(co.warehouseId)) {
+          existingByWarehouse.set(co.warehouseId, co);
+        }
       }
     }
 
@@ -822,7 +833,12 @@ export const VendorOrderService = {
     // already has a booking (resume case), its COD was already fixed at
     // that booking's time — we must not re-quote it.
     const isCod = vendorOrder.order.paymentmethod === "COD";
-    const totalCod = isCod
+    // A VendorOrder that already has a live consignment is being re-booked
+    // (second/subsequent consignment). The first consignment already carries
+    // the order-level COD (items + shipping); a later consignment collects
+    // only the value of the units it actually ships.
+    const isRebooking = vendorOrder.courierOrders.length > 0;
+    const totalCod = isCod && !isRebooking
       ? money(vendorOrder.subtotal).plus(money(vendorOrder.shippingCost))
       : new Decimal(0);
 
@@ -830,31 +846,45 @@ export const VendorOrderService = {
       (whId) => !existingByWarehouse.has(whId),
     );
 
-    const groupTotals = new Map<string, Decimal>();
-    let grandTotal = new Decimal(0);
-    for (const whId of warehousesNeedingBooking) {
-      const t = groups
-        .get(whId)!
-        .reduce(
-          (s, gi) => s.plus(money(gi.item.price).times(gi.quantity)),
-          new Decimal(0),
-        );
-      groupTotals.set(whId, t);
-      grandTotal = grandTotal.plus(t);
-    }
     const codFor = new Map<string, Decimal>();
-    let assigned = new Decimal(0);
-    warehousesNeedingBooking.forEach((whId, i) => {
-      if (i === warehousesNeedingBooking.length - 1) {
-        codFor.set(whId, totalCod.minus(assigned));
-      } else {
-        const share = grandTotal.isZero()
-          ? new Decimal(0)
-          : totalCod.times(groupTotals.get(whId)!).dividedBy(grandTotal);
-        codFor.set(whId, share);
-        assigned = assigned.plus(share);
+    if (isCod && isRebooking) {
+      for (const whId of warehousesNeedingBooking) {
+        codFor.set(
+          whId,
+          groups
+            .get(whId)!
+            .reduce(
+              (s, gi) => s.plus(money(gi.item.price).times(gi.quantity)),
+              new Decimal(0),
+            ),
+        );
       }
-    });
+    } else {
+      const groupTotals = new Map<string, Decimal>();
+      let grandTotal = new Decimal(0);
+      for (const whId of warehousesNeedingBooking) {
+        const t = groups
+          .get(whId)!
+          .reduce(
+            (s, gi) => s.plus(money(gi.item.price).times(gi.quantity)),
+            new Decimal(0),
+          );
+        groupTotals.set(whId, t);
+        grandTotal = grandTotal.plus(t);
+      }
+      let assigned = new Decimal(0);
+      warehousesNeedingBooking.forEach((whId, i) => {
+        if (i === warehousesNeedingBooking.length - 1) {
+          codFor.set(whId, totalCod.minus(assigned));
+        } else {
+          const share = grandTotal.isZero()
+            ? new Decimal(0)
+            : totalCod.times(groupTotals.get(whId)!).dividedBy(grandTotal);
+          codFor.set(whId, share);
+          assigned = assigned.plus(share);
+        }
+      });
+    }
 
     // ── Step 3: book couriers only for warehouses without one yet ─────
     // Courier API is an external call — kept outside the DB transaction.
@@ -875,6 +905,11 @@ export const VendorOrderService = {
     // MAX_REALLOCATION_ATTEMPTS times per group.
     const MAX_REALLOCATION_ATTEMPTS = 3;
     const NO_COVERAGE_MESSAGE = "Service area mapping not found for selected courier";
+
+    // Courier selection and the booking intent use the LIVE active environment
+    // (never a PRODUCTION default). Resolved once so every warehouse group in
+    // this call agrees.
+    const activeEnvironment = (await getActiveEnvironment()).environment;
 
     const newlyCreated: {
       courierResult: Awaited<
@@ -949,6 +984,7 @@ export const VendorOrderService = {
           codAmount: codForWarehouse(warehouseId, groupItems).toNumber(),
           deliveryType: "NORMAL",
           warehouseId: warehouse.id, // Pathao/RedX price from this warehouse's own pickup store
+          environment: activeEnvironment,
         });
 
         // ── 1C-13: atomically claim the booking intent ────────────
@@ -968,12 +1004,66 @@ export const VendorOrderService = {
             : `${vendorOrderId}-${warehouseId}-${attemptCount + 1}`;
         let intentId = "";
         await runStockMutation(prisma, async (tx) => {
+          // Serialize consignment numbering per VendorOrder: the row lock
+          // makes max(consignmentNo)+1 race-free, and the partial unique
+          // index (vendorOrderId, warehouseId, consignmentNo) WHERE
+          // REGULAR AND status<>'CANCELLED' is the DB-level backstop.
+          await tx.$executeRaw`SELECT id FROM vendor_orders WHERE id = ${vendorOrderId} FOR UPDATE`;
+          const lastConsignment = await tx.courierOrder.findFirst({
+            where: {
+              vendorOrderId,
+              warehouseId,
+              shipmentKind: "REGULAR",
+              status: { not: "CANCELLED" },
+            },
+            orderBy: { consignmentNo: "desc" },
+            select: { consignmentNo: true },
+          });
+          const consignmentNo = (lastConsignment?.consignmentNo ?? 0) + 1;
+
+          // Shipped-quantity guard: units already booked on a LIVE
+          // consignment (quantity - dispatchedQty > 0) are spoken for —
+          // booking them again would double-ship. Live = the courier still
+          // physically holds or is about to collect them.
+          const HOLDING_STATUSES = [
+            "PENDING_PICKUP", "READY_FOR_PICKUP", "PICKED_UP", "IN_TRANSIT",
+            "OUT_FOR_DELIVERY", "ON_HOLD", "PARTIAL_DELIVERED",
+          ];
+          const heldRows = await tx.courierOrderItem.findMany({
+            where: {
+              orderItemId: { in: groupItems.map((gi) => gi.item.id) },
+              courierOrder: {
+                vendorOrderId,
+                warehouseId,
+                shipmentKind: "REGULAR",
+                status: { in: HOLDING_STATUSES as any },
+              },
+            },
+            select: { orderItemId: true, quantity: true, dispatchedQty: true },
+          });
+          const heldByItem = new Map<string, number>();
+          for (const r of heldRows) {
+            const held = r.quantity - r.dispatchedQty;
+            if (held > 0) {
+              heldByItem.set(r.orderItemId, (heldByItem.get(r.orderItemId) ?? 0) + held);
+            }
+          }
+          for (const gi of groupItems) {
+            const held = heldByItem.get(gi.item.id) ?? 0;
+            if (held > 0) {
+              throw new Error(
+                `Cannot book consignment ${consignmentNo} for vendor order ${vendorOrderId}: ${held} unit(s) of item ${gi.item.id} are already held by a live consignment at warehouse ${warehouseId} — resolve that consignment first`,
+              );
+            }
+          }
+
           const intent = await tx.courierOrder.create({
             data: {
               orderId: vendorOrder.orderId,
               vendorId,
               vendorOrderId,
               warehouseId,
+              consignmentNo,
               courierProviderId: selectedCourier.courierProviderId,
               merchantReference,
               // provider pickup store the quote was priced for (Pathao/RedX) —
@@ -1000,6 +1090,20 @@ export const VendorOrderService = {
             },
           });
           intentId = intent.id;
+          // Per-consignment manifest: exactly which OrderItem quantities this
+          // consignment was booked to carry. dispatchedQty is incremented in
+          // the Step-4 dispatch transaction; the held-quantity guard above
+          // reads quantity - dispatchedQty on live consignments.
+          await tx.courierOrderItem.createMany({
+            data: groupItems.map((gi) => ({
+              courierOrderId: intent.id,
+              orderItemId: gi.item.id,
+              quantity: gi.quantity,
+            })),
+          });
+          // The intent remembers the environment it was selected under, so a
+          // later booking under a different live environment is refused.
+          await setCourierOrderEnvironment(tx, intent.id, activeEnvironment);
         });
 
         let courierResult: Awaited<
@@ -1190,7 +1294,11 @@ export const VendorOrderService = {
       allGroupsToProcess[allGroupsToProcess.length - 1].courierOrderId;
 
     const updated = await runStockMutation(prisma, async (tx) =>{
-      for (const { warehouseId, groupItems } of allGroupsToProcess) {
+      for (const { warehouseId, groupItems, courierOrderId } of allGroupsToProcess) {
+        // dispatchedQty per OrderItem for THIS consignment — written to
+        // courier_order_items after the allocation loop so the held-quantity
+        // guard sees accurate quantity - dispatchedQty.
+        const dispatchedByItem = new Map<string, number>();
         for (const gi of groupItems) {
           for (const alloc of gi.allocations) {
             const toShip = alloc.quantity - alloc.shippedQty;
@@ -1232,10 +1340,19 @@ export const VendorOrderService = {
               reservedDelta: -take,
               reason: `Ship (vendor order ${vendorOrderId})`,
             });
-            await tx.orderItemAllocation.update({
-              where: { id: alloc.id },
+            // Atomic shipped <= ordered guard: the conditional update fails
+            // if a concurrent dispatch already consumed part of this
+            // allocation's remaining quantity.
+            const shippedUpd = await tx.orderItemAllocation.updateMany({
+              where: { id: alloc.id, shippedQty: { lte: alloc.quantity - take } },
               data: { shippedQty: { increment: take } },
             });
+            if (shippedUpd.count !== 1) {
+              throw new Error(
+                `Shipped quantity would exceed ordered quantity for allocation ${alloc.id} (variant ${gi.item.variantId})`,
+              );
+            }
+            dispatchedByItem.set(gi.item.id, (dispatchedByItem.get(gi.item.id) ?? 0) + take);
 
             await tx.stockMovement.create({
               data: {
@@ -1249,6 +1366,15 @@ export const VendorOrderService = {
               },
             });
           }
+        }
+        // Mark this consignment's manifest lines as dispatched — the
+        // held-quantity guard (quantity - dispatchedQty on live
+        // consignments) relies on it.
+        for (const [itemId, qty] of dispatchedByItem) {
+          await tx.courierOrderItem.updateMany({
+            where: { courierOrderId, orderItemId: itemId },
+            data: { dispatchedQty: { increment: qty } },
+          });
         }
       }
 

@@ -16,7 +16,10 @@
 //     entityType=ADMIN straight through)
 //
 // Groups:
-//   A (26) adminOnly        — vendor staff 403, vendors/customers 403, anon 401
+//   A (25) adminOnly        — vendor staff 403, vendors/customers 403, anon 401
+//   F (1)  ADMIN only       — financial control: reversal is never available to
+//                             admin-side EMPLOYEE staff (added with the payout
+//                             reversal guard)
 //   S (9)  entity-scoped    — entityAccess + vendorOwnEntityScope; vendors and
 //                             vendor staff reach the controller HARD-SCOPED to
 //                             their own entity
@@ -27,8 +30,9 @@
 //   P (1)  /health          — public
 //
 // DB-free: the user/vendor/employee lookups made by authenticateUser and
-// requireOwnVendorParam are stubbed on the shared Prisma client; tokens are
-// signed with the test process's ACCESS_TOKEN_SECRET. Run with:
+// requireOwnVendorParam are stubbed on the shared Prisma client, and so are the
+// subscription tables behind the vendor-side 'accounting' feature gate. Tokens
+// are signed with the test process's ACCESS_TOKEN_SECRET. Run with:
 //   ACCESS_TOKEN_SECRET=test-only-secret npx tsx --test tests/accounting-routes.security.test.ts
 
 import { test } from "node:test";
@@ -70,7 +74,7 @@ function run(fn: any, req: any, res: any): Promise<"next" | "ended"> {
   });
 }
 
-type Group = "A" | "S" | "E" | "V" | "D" | "P";
+type Group = "A" | "S" | "E" | "V" | "D" | "P" | "F";
 const ROUTES: [string, string, Group][] = [
   ["post", "/chart-of-accounts/seed/platform", "A"],
   ["post", "/chart-of-accounts/seed/vendor/:vendorId", "A"],
@@ -85,7 +89,7 @@ const ROUTES: [string, string, Group][] = [
   ["get", "/vouchers", "S"],
   ["post", "/vouchers/:id/post", "A"],
   ["post", "/vouchers/:id/lock", "A"],
-  ["post", "/vouchers/:id/reverse", "A"],
+  ["post", "/vouchers/:id/reverse", "F"],
   ["post", "/vouchers/:id/cancel", "A"],
   ["post", "/vouchers/:id/approve", "A"],
   ["post", "/vouchers/:id/reject", "A"],
@@ -152,6 +156,25 @@ function stubAuth() {
   });
   set(prisma.vendor, "findUnique", async ({ where }: any) => (where.id === "V1" ? { id: "V1", storeName: "Store", email: null } : null));
   set(prisma.employee, "findFirst", async ({ where }: any) => byUserId.get(where.userId)?.employee ?? null);
+  // The vendor-side feature gate (requireFeatureForVendorSide('accounting'))
+  // reads the subscription tables. Stub them so vendor-side identities reach
+  // the controller with a granted entitlement — exactly as they would with an
+  // active plan in production.
+  set(prisma.subscriptionFeature, "findUnique", async ({ where }: any) =>
+    where.key === "accounting" ? { id: "F_ACC", key: "accounting", name: "Accounting", isActive: true, enforced: true, limitDefs: [] } : null,
+  );
+  set(prisma.platformSettings, "findMany", async () => []);
+  set(prisma.vendorSubscription, "findUnique", async ({ where }: any) =>
+    where.vendorId === "V1"
+      ? {
+          id: "S_V1", vendorId: "V1", plan: "TRIAL", status: "ACTIVE", packageId: "P1", cycleId: "C1", source: "PAID",
+          startedAt: new Date(Date.now() - 86_400_000), expiresAt: new Date(Date.now() + 30 * 86_400_000),
+          amountPaid: "1000", version: 0, isActive: true,
+        }
+      : null,
+  );
+  set(prisma.vendorSubscriptionOffer, "findMany", async () => []);
+  set(prisma.subscriptionPackageFeature, "findMany", async () => [{ id: "PF1", packageId: "P1", featureId: "F_ACC", enabled: true, config: {} }]);
   return () => restores.reverse().forEach((r) => r());
 }
 
@@ -191,15 +214,16 @@ const EXPECTED: Record<Exclude<Group, "D" | "P">, Record<Who, string>> = {
   S: { ADMIN: "controller", ADMIN_SIDE_EMPLOYEE: "controller", VENDOR_EMPLOYEE: "controller", VENDOR: "controller", CUSTOMER: "403", ANONYMOUS: "401" },
   E: { ADMIN: "controller", ADMIN_SIDE_EMPLOYEE: "controller", VENDOR_EMPLOYEE: "controller", VENDOR: "controller", CUSTOMER: "403", ANONYMOUS: "401" },
   V: { ADMIN: "403", ADMIN_SIDE_EMPLOYEE: "403", VENDOR_EMPLOYEE: "403", VENDOR: "controller", CUSTOMER: "403", ANONYMOUS: "401" },
+  F: { ADMIN: "controller", ADMIN_SIDE_EMPLOYEE: "403", VENDOR_EMPLOYEE: "403", VENDOR: "403", CUSTOMER: "403", ANONYMOUS: "401" },
 };
 
 // ── inventory ───────────────────────────────────────────────────────────────
 
-test("exactly the 45 known routes are mounted (26 A / 10 S / 2 E / 4 V / 2 D / 1 P)", () => {
+test("exactly the 45 known routes are mounted (25 A / 1 F / 10 S / 2 E / 4 V / 2 D / 1 P)", () => {
   const mounted = routeLayers().flatMap((l: any) => Object.keys(l.route.methods).map((m) => `${m} ${l.route.path}`)).sort();
   assert.deepEqual(mounted, ROUTES.map(([m, p]) => `${m} ${p}`).sort());
   const count = (g: Group) => ROUTES.filter((r) => r[2] === g).length;
-  assert.deepEqual([count("A"), count("S"), count("E"), count("V"), count("D"), count("P")], [26, 10, 2, 4, 2, 1]);
+  assert.deepEqual([count("A"), count("F"), count("S"), count("E"), count("V"), count("D"), count("P")], [25, 1, 10, 2, 4, 2, 1]);
 });
 
 test("route stacks: every admin route runs blockVendorEmployees after role check", () => {
@@ -275,6 +299,31 @@ test("POST /vouchers/manual/vendor: body is clamped too; entityType=ADMIN in the
   }
 });
 
+test("plan expiry (past grace) closes accounting routes for the vendor AND vendor staff; admins are unaffected", async () => {
+  const restore = stubAuth();
+  const orig = prisma.vendorSubscription.findUnique;
+  try {
+    prisma.vendorSubscription.findUnique = async ({ where }: any) =>
+      where.vendorId === "V1"
+        ? {
+            id: "S_V1", vendorId: "V1", status: "ACTIVE", packageId: "P1", cycleId: "C1", source: "PAID",
+            startedAt: new Date(Date.now() - 60 * 86_400_000), expiresAt: new Date(Date.now() - 10 * 86_400_000), // past the 3-day grace
+            amountPaid: "1000", version: 0, isActive: true,
+          }
+        : null;
+    for (const who of ["VENDOR", "VENDOR_EMPLOYEE"] as const) {
+      const { out, res } = await outcome(who, "get", "/reports/trial-balance");
+      assert.equal(out, "402", `${who}: an expired plan blocks accounting`);
+      assert.equal(res.body?.code, "SUBSCRIPTION_INACTIVE", `${who}: stable code`);
+    }
+    assert.equal((await outcome("ADMIN", "get", "/admin/dashboard")).out, "controller", "admin is never blocked");
+    assert.equal((await outcome("ADMIN_SIDE_EMPLOYEE", "get", "/admin/dashboard")).out, "controller", "admin-side staff are never blocked");
+  } finally {
+    prisma.vendorSubscription.findUnique = orig;
+    restore();
+  }
+});
+
 test("GET /accounting-periods and /statistics: vendor staff cannot read platform-wide numbers", async () => {
   const restore = stubAuth();
   try {
@@ -325,6 +374,9 @@ test("vendorOwnEntityScope: admin-side identities are never clamped", () => {
 // getVoucher had a D3-era guard for role VENDOR only; getChartOfAccountById
 // had NO guard. Both now refuse vendor-side identities (VENDOR, or EMPLOYEE
 // with a vendorId) when the row belongs to another entity.
+//
+// 11.6: getVoucher answers a foreign/platform voucher with the SAME 404 body
+// a nonexistent id gets — a 403 would disclose that the id exists.
 
 const VENDOR_SIDE = [
   { role: "VENDOR", vendorId: "V1" },
@@ -335,12 +387,15 @@ test("S-6: getVoucher refuses vendor-side identities for platform or foreign vou
   const controller = new AccountingController();
   const orig = AccountingService.prototype.getVoucherById;
   try {
+    const notFoundBodies: unknown[] = [];
     for (const voucher of [{ id: "VCH1", vendorId: null }, { id: "VCH2", vendorId: "V2" }]) {
       AccountingService.prototype.getVoucherById = async () => voucher as any;
       for (const user of VENDOR_SIDE) {
         const res = fakeRes();
         await controller.getVoucher({ params: { id: voucher.id }, user, query: {}, body: {} } as any, res as any);
-        assert.equal(res.statusCode, 403, `${JSON.stringify(user)} reading ${JSON.stringify(voucher)}`);
+        // 11.6: refused reads are indistinguishable from a missing voucher.
+        assert.equal(res.statusCode, 404, `${JSON.stringify(user)} reading ${JSON.stringify(voucher)}`);
+        notFoundBodies.push(res.body);
       }
       // admin-side reads stay allowed
       AccountingService.prototype.getVoucherById = async () => voucher as any;
@@ -355,11 +410,12 @@ test("S-6: getVoucher refuses vendor-side identities for platform or foreign vou
       await controller.getVoucher({ params: { id: "VCH3" }, user, query: {}, body: {} } as any, res as any);
       assert.equal(res.statusCode, 200, `${JSON.stringify(user)} reading own voucher`);
     }
-    // unknown id → 404 for everyone
+    // unknown id → 404 for everyone, with the exact body the refused reads got
     AccountingService.prototype.getVoucherById = async () => null;
     const res = fakeRes();
     await controller.getVoucher({ params: { id: "NOPE" }, user: VENDOR_SIDE[0], query: {}, body: {} } as any, res as any);
     assert.equal(res.statusCode, 404);
+    for (const body of notFoundBodies) assert.deepEqual(body, res.body, "refusal is byte-identical to not-found");
   } finally {
     AccountingService.prototype.getVoucherById = orig;
   }

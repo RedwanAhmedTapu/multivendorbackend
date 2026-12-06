@@ -60,6 +60,8 @@ const ROUTES: [string, string, "R" | "W"][] = [
   ["get", "/categories", "R"],
   ["put", "/categories/:categoryId", "W"],
   ["get", "/vendors", "R"],
+  ["get", "/rate-check", "R"],
+  ["get", "/vendors/:vendorId/rate-check", "R"],
   ["post", "/vendors/bulk/preview", "W"],
   ["post", "/vendors/bulk", "W"],
   ["get", "/vendors/:vendorId", "R"],
@@ -71,6 +73,7 @@ const ROUTES: [string, string, "R" | "W"][] = [
   ["post", "/excel/preview", "W"],
   ["post", "/excel/apply", "W"],
   ["get", "/badges", "R"],
+  ["get", "/badges/:badgeId/rate-check", "R"],
   ["post", "/badges", "W"],
   ["put", "/badges/:badgeId", "W"],
   ["put", "/badges/:badgeId/rule", "W"],
@@ -78,6 +81,7 @@ const ROUTES: [string, string, "R" | "W"][] = [
   ["delete", "/badges/:badgeId/overrides/:categoryId", "W"],
   ["post", "/badges/:badgeId/assign", "W"],
   ["delete", "/badges/:badgeId/assign/:vendorId", "W"],
+  ["put", "/badges/:badgeId/assign/:vendorId", "W"],
   ["get", "/badges/:badgeId/eligibility", "R"],
   ["post", "/badges/:badgeId/recalculate", "W"],
 ];
@@ -162,7 +166,7 @@ const EXPECTED: Record<"R" | "W", Record<Who, string>> = {
   },
 };
 
-test("all 26 commission routes are mounted", () => {
+test("all 30 commission routes are mounted", () => {
   const mounted = routeLayers()
     .flatMap((l: any) => Object.keys(l.route.methods).map((m: string) => `${m} ${l.route.path}`))
     .sort();

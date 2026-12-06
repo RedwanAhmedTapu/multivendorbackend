@@ -34,6 +34,7 @@ import {
   allocateStockForOrderItem,
   CheckoutChangedError,
   QuoteRequiredError,
+  CHECKOUT_PLATFORM_FEE,
 } from "../src/services/order.service.ts";
 import cartWishService, { cartWishDb, AddressNotFoundError } from "../src/services/cartWish.service.ts";
 import courierService from "../src/services/courier.service.ts";
@@ -300,7 +301,7 @@ test("parity — default warehouse preferred: preview and placement both ship fr
   assert.equal(q.vendors[0].shipments[0].charge, 60 + 10 * Math.ceil(1.5));
   assert.equal(Number(order.vendorOrders[0].shippingCost), q.vendors[0].shippingCost);
   assert.equal(Number(order.totalAmount), q.grandTotal);
-  assert.equal(q.grandTotal, 960 * 3 + 80);
+  assert.equal(q.grandTotal, 960 * 3 + 80 + CHECKOUT_PLATFORM_FEE.toNumber());
 });
 
 test("parity — split allocation: 8 units → WH-A 5 + WH-B 3, two shipments charged in preview AND order", async () => {
@@ -314,7 +315,7 @@ test("parity — split allocation: 8 units → WH-A 5 + WH-B 3, two shipments ch
   assert.equal(q.vendors[0].shippingCost, 90 + 140);
   assert.equal(Number(order.vendorOrders[0].shippingCost), 230);
   assert.equal(Number(order.shippingCost), 230);
-  assert.equal(Number(order.totalAmount), 960 * 8 + 230);
+  assert.equal(Number(order.totalAmount), 960 * 8 + 230 + CHECKOUT_PLATFORM_FEE.toNumber());
 });
 
 test("parity — two vendors: one vendor order each, each with its own warehouse charge", async () => {
@@ -323,7 +324,7 @@ test("parity — two vendors: one vendor order each, each with its own warehouse
   const { q, order } = await parity(w);
   assert.deepEqual(q.vendors.map((v: any) => [v.vendorId, v.shippingCost]), [["V1", 80], ["V2", 90 + 20]]);
   assert.deepEqual(order.vendorOrders.map((vo: any) => [vo.vendorId, Number(vo.shippingCost), Number(vo.subtotal)]), [["V1", 80, 2880], ["V2", 110, 1000]]);
-  assert.equal(Number(order.totalAmount), 2880 + 1000 + 80 + 110);
+  assert.equal(Number(order.totalAmount), 2880 + 1000 + 80 + 110 + CHECKOUT_PLATFORM_FEE.toNumber());
   assert.equal(w.payments.length, 0, "COD: no payment row");
 });
 
@@ -549,7 +550,8 @@ test("cart controller: incomplete quote → success: false with courier error me
     ],
     subtotal: 138210,
     shippingTotal: 0,
-    grandTotal: 138210,
+    platformFee: CHECKOUT_PLATFORM_FEE.toNumber(),
+    grandTotal: 138210 + CHECKOUT_PLATFORM_FEE.toNumber(),
     complete: false,
     priceChanges: [],
   };
@@ -581,7 +583,8 @@ test("cart controller: calculateDeliveryFees reads parameters from query string 
     vendors: [{ vendorId: "V1", vendorName: "Store 1", subtotal: 100, shippingCost: 60, shipments: [] }],
     subtotal: 100,
     shippingTotal: 60,
-    grandTotal: 160,
+    platformFee: CHECKOUT_PLATFORM_FEE.toNumber(),
+    grandTotal: 160 + CHECKOUT_PLATFORM_FEE.toNumber(),
     complete: true,
     priceChanges: [],
   };
@@ -621,11 +624,13 @@ test("order controller: only quoteHash + acknowledgment are forwarded — never 
     proto.placeOrder = async (...args: unknown[]) => (calls.push(args), { id: "O1" });
     let res = fakeRes();
     await new OrderController().placeOrder(
-      { user: { id: "U1", rawId: "U1" }, body: { userAddressId: "A1", paymentMethod: "COD", quoteHash: "h1", totalAmount: 1, shippingCost: 0, items: [{ price: 1 }] } } as any,
+      { user: { id: "U1", rawId: "U1" }, body: { userAddressId: "A1", paymentMethod: "COD", quoteHash: "h1", voucherCode: "SAVE10", totalAmount: 1, shippingCost: 0, items: [{ price: 1 }] } } as any,
       res,
     );
     assert.equal(res.statusCode, 201);
-    assert.deepEqual(calls, [["U1", "A1", "COD", { quoteHash: "h1", acknowledgePriceChanges: false }]]);
+    // voucherCode is forwarded (it is priced inside the server quote); client
+    // amounts are still never forwarded.
+    assert.deepEqual(calls, [["U1", "A1", "COD", { quoteHash: "h1", acknowledgePriceChanges: false, voucherCode: "SAVE10" }]]);
 
     proto.placeOrder = async () => {
       throw new QuoteRequiredError();
@@ -683,10 +688,10 @@ test("quoteWarehouseShipments: explicitly authorized 0 delivery charge (free shi
     const q = await preview();
     assert.equal(q.complete, true, "quote complete with free shipping");
     assert.equal(q.shippingTotal, 0, "shippingTotal is 0");
-    assert.equal(q.grandTotal, q.subtotal, "grandTotal equals subtotal");
+    assert.equal(q.grandTotal, q.subtotal + CHECKOUT_PLATFORM_FEE.toNumber(), "grandTotal equals subtotal + platform fee");
     assert.equal(await outcome(place({ quoteHash: q.quoteHash })), "PLACED");
     assert.equal(Number(w.orders[0].shippingCost), 0, "order shippingCost is 0");
-    assert.equal(Number(w.orders[0].totalAmount), q.subtotal, "order total equals subtotal");
+    assert.equal(Number(w.orders[0].totalAmount), q.grandTotal, "order total equals quote grand total");
   } finally {
     (courierService as any).getLowestDeliveryQuote = orig;
     restore();

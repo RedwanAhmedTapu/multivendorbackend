@@ -12,7 +12,9 @@
 
 import { Decimal } from "@prisma/client/runtime/library";
 
-export type PayoutCycleKind = "WEEKLY" | "BIWEEKLY" | "MONTHLY" | "QUARTERLY" | "CUSTOM";
+export type PayoutCycleKind = "DAILY" | "WEEKLY" | "BIWEEKLY" | "MONTHLY" | "QUARTERLY" | "CUSTOM";
+
+export const PAYOUT_CYCLES: PayoutCycleKind[] = ["DAILY", "WEEKLY", "BIWEEKLY", "MONTHLY", "QUARTERLY", "CUSTOM"];
 
 export interface PayoutPolicy {
   cycle: PayoutCycleKind;
@@ -70,8 +72,7 @@ const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
 export function validatePayoutPolicy(input: unknown): { ok: true; value: PayoutPolicy } | { ok: false; message: string } {
   const i = { ...DEFAULT_PAYOUT_POLICY, ...((input ?? {}) as Record<string, unknown>) } as Record<string, unknown>;
-  const cycles: PayoutCycleKind[] = ["WEEKLY", "BIWEEKLY", "MONTHLY", "QUARTERLY", "CUSTOM"];
-  if (!cycles.includes(i.cycle as PayoutCycleKind)) return { ok: false, message: "Unknown payout cycle" };
+  if (!PAYOUT_CYCLES.includes(i.cycle as PayoutCycleKind)) return { ok: false, message: "Unknown payout cycle" };
   if (!isInt(i.weekday, 0, 6)) return { ok: false, message: "Weekday must be 0 (Sunday) to 6 (Saturday)" };
   if (!Array.isArray(i.monthDays) || i.monthDays.length === 0 || i.monthDays.length > 4 || !i.monthDays.every((d) => isInt(d, 1, 31)))
     return { ok: false, message: "Month days: 1 to 4 days between 1 and 31" };
@@ -159,6 +160,8 @@ const anchorDayNo = (anchor: string | null) => (anchor ? Math.floor(Date.parse(`
 export function nextPayoutDate(rule: Pick<PayoutPolicy, "cycle" | "weekday" | "monthDays" | "customIntervalDays" | "anchorDate">, from: Date): Date {
   const start = dayNo(from);
   switch (rule.cycle) {
+    case "DAILY":
+      return fromDayNo(start);
     case "WEEKLY": {
       const wd = parts(start).wd;
       return fromDayNo(start + ((rule.weekday - wd + 7) % 7));
@@ -202,6 +205,50 @@ export function isPayoutDay(rule: Parameters<typeof nextPayoutDate>[0], day: Dat
   return dayNo(nextPayoutDate(rule, day)) === dayNo(day);
 }
 
+/** ISO-8601 week number (weeks start Monday; week 1 contains the first Thursday). */
+function isoWeek(y: number, m: number, d: number): { year: number; week: number } {
+  const t = new Date(Date.UTC(y, m, d));
+  const dow = (t.getUTCDay() + 6) % 7; // Monday = 0
+  t.setUTCDate(t.getUTCDate() - dow + 3); // Thursday of this week
+  const firstThursday = new Date(Date.UTC(t.getUTCFullYear(), 0, 4));
+  const ftdow = (firstThursday.getUTCDay() + 6) % 7;
+  firstThursday.setUTCDate(firstThursday.getUTCDate() - ftdow + 3);
+  const week = 1 + Math.round((t.getTime() - firstThursday.getTime()) / (7 * DAY));
+  return { year: t.getUTCFullYear(), week };
+}
+
+/**
+ * Stable idempotency key for one scheduled run. A cycle can only ever draft one
+ * batch per key (partial unique index on systemCreated batches).
+ */
+export function periodKeyFor(cycle: PayoutCycleKind, day: Date): string {
+  const p = parts(dayNo(day));
+  const date = `${p.y}-${String(p.m + 1).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+  switch (cycle) {
+    case "DAILY":
+      return `D-${date}`;
+    case "WEEKLY": {
+      const w = isoWeek(p.y, p.m, p.day);
+      return `W-${w.year}-${String(w.week).padStart(2, "0")}`;
+    }
+    case "BIWEEKLY":
+      return `B-${date}`;
+    case "MONTHLY":
+      return `M-${p.y}-${String(p.m + 1).padStart(2, "0")}`;
+    case "QUARTERLY":
+      return `Q-${p.y}-Q${Math.floor(p.m / 3) + 1}`;
+    case "CUSTOM":
+      return `C-${date}`;
+  }
+}
+
+/** `****1234` for display; the full number is never returned by an API. */
+export function maskAccountNumber(raw: string | null | undefined): string {
+  const digits = String(raw ?? "").replace(/\s+/g, "");
+  if (!digits) return "****";
+  return `****${digits.slice(-4)}`;
+}
+
 /** Start of the hold window: ledger credits dated on/after this are not payable yet. */
 export function holdWindowStart(rule: Pick<PayoutPolicy, "settlementDelayDays" | "refundWindowDays">, now: Date): Date {
   return new Date(now.getTime() - Math.max(rule.settlementDelayDays, rule.refundWindowDays) * DAY);
@@ -215,9 +262,11 @@ export interface EligibilityInput {
   openItems: Decimal.Value; // amounts already in DRAFT/APPROVED payout batch items
   rule: EffectiveRule;
   now: Date;
+  /** False when the vendor has no verified, active payout account (defaults to true). */
+  hasVerifiedAccount?: boolean;
 }
 
-export type IneligibleReason = "PAUSED" | "ON_HOLD" | "PLATFORM_HOLD" | "NOTHING_DUE" | "BELOW_THRESHOLD";
+export type IneligibleReason = "PAUSED" | "ON_HOLD" | "PLATFORM_HOLD" | "NOTHING_DUE" | "BELOW_THRESHOLD" | "NO_VERIFIED_ACCOUNT";
 
 export interface Eligibility {
   balance: string;
@@ -239,6 +288,7 @@ export function computeEligibility(i: EligibilityInput): Eligibility {
   if (i.rule.holdAll) reasons.push("PLATFORM_HOLD");
   if (i.rule.paused) reasons.push("PAUSED");
   if (i.rule.holdUntil && new Date(i.rule.holdUntil) > i.now) reasons.push("ON_HOLD");
+  if (i.hasVerifiedAccount === false) reasons.push("NO_VERIFIED_ACCOUNT");
   if (available.lessThanOrEqualTo(0)) reasons.push("NOTHING_DUE");
   else if (available.lessThan(new Decimal(i.rule.minThreshold))) reasons.push("BELOW_THRESHOLD");
   const payable = reasons.length === 0;

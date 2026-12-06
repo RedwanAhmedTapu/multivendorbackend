@@ -141,27 +141,17 @@ export class VendorStorageService {
 }
 
   // Delete file and reclaim quota
+  //
+  // Kept for callers that already hold a file id, but it no longer deletes the
+  // R2 object unconditionally: it delegates to the lifecycle service, which
+  // checks every reference first and records a retryable cleanup job when R2
+  // fails. Returns the lifecycle outcome instead of throwing on "in use".
   async deleteFile(fileId: string) {
     const file = await prisma.storageFile.findUnique({ where: { id: fileId } });
-    if (!file || !file.isActive) throw new Error("File not found or already deleted");
+    if (!file) throw new Error("File not found or already deleted");
 
-    await prisma.$transaction(async (tx) => {
-      await tx.storageFile.update({
-        where: { id: fileId },
-        data: { isActive: false, deletedAt: new Date() },
-      });
-
-      await tx.vendorStorageUsage.update({
-        where: { vendorId: file.vendorId },
-        data: {
-          totalUsedBytes: { decrement: file.fileSize },
-          totalFiles: { decrement: 1 },
-          lastCalculatedAt: new Date(),
-        },
-      });
-    });
-
-    await deleteFromR2(file.fileKey);
+    const { deleteImage } = await import("./storage-lifecycle.service.ts");
+    return deleteImage(file.vendorId, file.fileKey, { source: "vendor-storage.service.deleteFile" });
   }
 
   // Purchase additional storage

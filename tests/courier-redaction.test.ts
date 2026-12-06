@@ -18,6 +18,12 @@ import { redactSecrets, describeCourierError, sanitizeCourierError } from "../sr
 import courierService, { courierServiceDb, BOOKING_PENDING } from "../src/services/courier.service.ts";
 import courierController from "../src/controllers/courier.controller.ts";
 import { prismaDirect } from "../src/config/prisma.ts";
+import { setActiveEnvironmentReaderForTests } from "../src/modules/courier/active-environment.ts";
+
+// Steadfast has no sandbox endpoint and the live environment now defaults to
+// SANDBOX. These log-redaction tests drive the PRODUCTION provider path, so pin
+// it; default resolution is asserted in courier-booking-environment.test.ts.
+setActiveEnvironmentReaderForTests(async () => ({ value: "PRODUCTION" }));
 
 const SECRETS = [
   "SF-API-KEY-1111",

@@ -1,10 +1,27 @@
 // controllers/vendor-storage.controller.ts
 import type { Request, Response } from "express";
 import { vendorStorageService } from "../services/vendor-storage.service.ts";
+import {
+  assertComponentOwnership,
+  claimImage,
+  deleteImage,
+  listOpenCleanupJobs,
+  runCleanupSweep,
+  StorageLifecycleError,
+} from "../services/storage-lifecycle.service.ts";
 import { listVendorProductImagesFromR2 } from "../lib/cloudflare-r2.ts";
 import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient();
+
+/** Map a lifecycle error to an HTTP response; anything else becomes a 500. */
+function lifecycleError(res: Response, error: unknown, fallback: string) {
+  if (error instanceof StorageLifecycleError) {
+    return res.status(error.status).json({ success: false, code: error.code, message: error.message });
+  }
+  console.error(fallback, error);
+  return res.status(500).json({ success: false, message: fallback });
+}
 
 export class VendorStorageController {
 
@@ -148,6 +165,11 @@ export class VendorStorageController {
   }
 
   // Delete file
+  //
+  // The old implementation removed the R2 object unconditionally and then
+  // reported "File deleted successfully" even when the object was still used by
+  // a decoration component. It now goes through the lifecycle service, which
+  // refuses to remove a still-referenced object and reports the real outcome.
   async deleteFile(req: Request, res: Response) {
     try {
       const vendorId = req.user?.vendorId?.toString();
@@ -161,34 +183,134 @@ export class VendorStorageController {
       }
 
       const file = await prisma.storageFile.findFirst({
-        where: {
-          id: fileId,
-          vendorId,
-          isActive: true,
-        },
+        where: { id: fileId, vendorId },
+        select: { fileKey: true, deletionStatus: true },
       });
 
       if (!file) {
+        // Same response for "never existed" and "someone else's" — no leak.
         return res.status(404).json({
           success: false,
           message: "File not found or already deleted"
         });
       }
 
-      await vendorStorageService.deleteFile(fileId);
+      const result = await deleteImage(vendorId, file.fileKey, { source: "vendor-storage.deleteFile" });
 
-      res.json({
-        success: true,
-        message: "File deleted successfully",
+      // 409 for "still in use" (the object is intentionally kept), 202 for
+      // "queued for retry" — never a bare 200 with a misleading message.
+      const status =
+        result.outcome === "retained" ? 409 :
+        result.outcome === "deferred" ? 202 : 200;
+
+      return res.status(status).json({
+        success: result.outcome === "deleted" || result.outcome === "already_deleted",
+        outcome: result.outcome,
+        objectDeleted: result.objectDeleted,
+        message: result.message,
+        references: result.references,
+        cleanupJobId: result.cleanupJobId,
       });
     } catch (error: any) {
-      console.error('File deletion error:', error);
-      res.status(500).json({
-        success: false,
-        message: error.message || "File deletion failed",
-      });
+      return lifecycleError(res, error, "File deletion failed");
     }
   }
+
+  /**
+   * POST /vendor-storage/images/claim
+   * body: { url | key, decorationId?, componentId? }
+   *
+   * Binds an uploaded object to the vendor's store editor. Only claimed
+   * objects are deletable, so a client cannot delete a key it merely guessed.
+   */
+  async claimImage(req: Request, res: Response) {
+    try {
+      const vendorId = req.user?.vendorId?.toString();
+      if (!vendorId) {
+        return res.status(400).json({ success: false, message: "Vendor ID not found" });
+      }
+      const reference = req.body?.key ?? req.body?.url;
+      const { decorationId, componentId } = req.body ?? {};
+      if (decorationId && componentId) {
+        await assertComponentOwnership(prisma, vendorId, String(decorationId), String(componentId));
+      }
+      const result = await claimImage(vendorId, reference);
+      return res.json({ success: true, ...result });
+    } catch (error: any) {
+      return lifecycleError(res, error, "Could not register image");
+    }
+  }
+
+  /**
+   * POST /vendor-storage/images/delete
+   * body: { url | key, decorationId?, componentId? }
+   *
+   * Removes the image only when no component / store / product / record still
+   * references it. The editor must persist the config change FIRST.
+   */
+  async deleteImage(req: Request, res: Response) {
+    try {
+      const vendorId = req.user?.vendorId?.toString();
+      if (!vendorId) {
+        return res.status(400).json({ success: false, message: "Vendor ID not found" });
+      }
+      const reference = req.body?.key ?? req.body?.url;
+      const { decorationId, componentId } = req.body ?? {};
+
+      if (decorationId && componentId) {
+        await assertComponentOwnership(prisma, vendorId, String(decorationId), String(componentId));
+      }
+
+      const result = await deleteImage(vendorId, reference, {
+        componentId: componentId ? String(componentId) : null,
+        source: "vendor-storage.deleteImage",
+      });
+
+      const status =
+        result.outcome === "rejected" ? 400 :
+        result.outcome === "retained" ? 409 :
+        result.outcome === "deferred" ? 202 : 200;
+
+      return res.status(status).json({
+        success: result.outcome === "deleted" || result.outcome === "already_deleted",
+        outcome: result.outcome,
+        objectDeleted: result.objectDeleted,
+        safeToRemoveReference: result.safeToRemoveReference,
+        message: result.message,
+        references: result.references,
+        cleanupJobId: result.cleanupJobId,
+      });
+    } catch (error: any) {
+      return lifecycleError(res, error, "Image deletion failed");
+    }
+  }
+
+  /** GET /vendor-storage/images/cleanup — open (unconfirmed) deletions for this vendor. */
+  async listCleanupJobs(req: Request, res: Response) {
+    try {
+      const vendorId = req.user?.vendorId?.toString();
+      if (!vendorId) return res.status(400).json({ success: false, message: "Vendor ID not found" });
+      const jobs = await listOpenCleanupJobs(vendorId);
+      return res.json({ success: true, jobs, total: jobs.length });
+    } catch (error: any) {
+      return lifecycleError(res, error, "Could not load cleanup jobs");
+    }
+  }
+
+  /**
+   * POST /vendor-storage/admin/cleanup-sweep — retry pending deletions.
+   * Admin-only route. Idempotent; safe to run on demand.
+   */
+  async runCleanupSweep(req: Request, res: Response) {
+    try {
+      const limit = Math.min(Number(req.body?.limit) || 100, 500);
+      const result = await runCleanupSweep({ limit });
+      return res.json({ success: true, ...result });
+    } catch (error: any) {
+      return lifecycleError(res, error, "Cleanup sweep failed");
+    }
+  }
+
 // controllers/vendor-storage.controller.ts (add this method)
 async getProductImagesFromR2(req: Request, res: Response) {
   try {

@@ -29,6 +29,13 @@ import courierService, {
 } from "../src/services/courier.service.ts";
 import { prisma, prismaDirect } from "../src/config/prisma.ts";
 import { VendorOrderService } from "../src/services/vendor.order.service.ts";
+import { setActiveEnvironmentReaderForTests } from "../src/modules/courier/active-environment.ts";
+
+// These fixtures book Steadfast, which exists only in PRODUCTION; the live
+// environment now defaults to SANDBOX. Default resolution is asserted in
+// courier-booking-environment.test.ts, so pin PRODUCTION for these outcome
+// classification tests.
+setActiveEnvironmentReaderForTests(async () => ({ value: "PRODUCTION" }));
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 

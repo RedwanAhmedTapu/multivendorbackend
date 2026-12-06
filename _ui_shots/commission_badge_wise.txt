@@ -1,0 +1,340 @@
+URL: http://localhost:3000/admin-dashboard/commission?tab=badge
+
+FinixMart
+ADMIN DASHBOARD
+Dashboard
+Account Security
+Vendors
+All Vendors
+Vendor Payouts
+Commission
+Performance
+Customers
+All Customers
+Customer Reviews
+Live Chat
+Employees
+My HR
+Orders
+All Orders
+Review Queue
+Payment Reconciliation
+Refunds
+Accounting
+Categories
+Categories
+Bulk Categories
+Add Brand
+Brand Management
+Products
+All Products
+Product Recommendations
+Locations
+Courier & Shipping
+Providers
+Credentials
+Location Sync
+Mapping
+Pickup Stores
+Offers & Coupons
+All Offers
+Add Offer
+Promotions & Programmes
+Email & SMS Campaigns
+Advertisements
+Subscriptions & Memberships
+Plans & Subscriptions
+Agents
+Settings
+Themes & Layouts
+Product Card Design
+Global Color Palette
+Content
+Banners
+Campaign
+Blogs
+FAQ
+RA
+Redwan Ahmed
+01951959919
+ADMIN
+Session Active
+Logout
+FinixMart
+/
+Admin
+/
+Settings
+/
+Commission
+Back to Settings
+Commission
+
+Platform rates in percent — global, per vendor and badge-wise. Every change is appended to history.
+
+Overview
+Global
+Vendor Specific
+Badge Wise
+Rate Checker
+Badges
+New
+
+Platn
+
+Manual · 3% off every category
+
+Active
+1 vendors
+
+Silver
+
+Automatic · 15% off every category
+
+Active
+3 vendors
+Platn
+
+3% off every category · 0 category overrides · never recalculated
+
+History
+Recalculate
+Mode
+Automatic
+Manual
+You choose which vendors get this badge. No conditions needed.
+Discount type
+Same amount off every category
+Percent off the rate
+Discount value
+Priority
+Only decides which rule wins if a badge has more than one rule (higher number wins). It does not pick between badges — each vendor holds one badge.
+Rule enabled
+
+EXAMPLE WITH TODAY'S RATES
+
+Shampoo 10% → 7% · Moisturizers 10% → 7% · Serums 10% → 7%
+
+Same amount off every category takes that many percent off whichever rate applies (the category rate, else the global default). The final rate never drops below 0, and a vendor-specific rate always wins.
+
+Save discount
+Preview — before / after
+
+What this discount does to each rate today.
+
+CATEGORY	BEFORE	AFTER
+
+Global default (categories without a rate)
+badge default · 3% off every category	10%	7%
+
+Beauty & Personal Care > Hair Care > Shampoo & Conditioner > Shampoo
+badge default · 3% off every category	10%	7%
+
+Beauty & Personal Care > Skincare > Face Care > Moisturizers
+badge default · 3% off every category	10%	7%
+
+Beauty & Personal Care > Skincare > Face Care > Serums
+badge default · 3% off every category	10%	7%
+
+Books & Media > Books > Fiction
+badge default · 3% off every category	10%	7%
+
+c23dbg2-cat
+badge default · 3% off every category	10%	7%
+
+c26amux2hn77-ca1
+badge default · 3% off every category	10%	7%
+
+c26amux2hn77-ca2
+badge default · 3% off every category	10%	7%
+
+c26amux2hn77-cb1
+badge default · 3% off every category	10%	7%
+
+c26amux2hn77-cb2
+badge default · 3% off every category	10%	7%
+
+c26amux2hn77-cc1
+badge default · 3% off every category	10%	7%
+
+c26amux2hn77-ce1
+badge default · 3% off every category	10%	7%
+
+c26amux2hn77-ce2
+badge default · 3% off every category	10%	7%
+
+c26amux2hn77-cg1
+badge default · 3% off every category	10%	7%
+
+c26amux2hn77-cu1
+badge default · 3% off every category	10%	7%
+
+c26amux2hn77-cu2
+badge default · 3% off every category	10%	7%
+
+c26amux2hn77-cw1
+badge default · 3% off every category	10%	7%
+
+Electronics > Laptops > Business Laptops > Ultrabooks > Intel Core Ultra
+badge default · 3% off every category	10%	7%
+
+Electronics > Laptops > Gaming Laptops > High Performance > RTX 4000 Series
+badge default · 3% off every category	10%	7%
+
+Electronics > Mobile Phones > Smartphones > Android Phones > Google Pixel
+badge default · 3% off every category	10%	7%
+
+Electronics > Mobile Phones > Smartphones > Android Phones > Samsung Galaxy
+badge default · 3% off every category	10%	7%
+
+Electronics > Mobile Phones > Smartphones > iPhones > iPhone 15 Series
+badge default · 3% off every category	10%	7%
+
+Fashion > Men's Clothing > Shirts > Casual Shirts
+badge default · 3% off every category	10%	7%
+
+Fashion > Men's Clothing > Shirts > Formal Shirts
+badge default · 3% off every category	10%	7%
+
+Fashion > Women's Clothing > Dresses > Evening Dresses
+badge default · 3% off every category	10%	7%
+
+Fashion > Women's Clothing > Dresses > Summer Dresses
+badge default · 3% off every category	10%	7%
+
+Home & Kitchen > Furniture > Bedroom > Beds > King Size Beds
+badge default · 3% off every category	10%	7%
+
+Home & Kitchen > Furniture > Living Room > Sofas > Leather Sofas
+badge default · 3% off every category	10%	7%
+
+Home & Kitchen > Kitchen Appliances > Small Appliances > Coffee Makers > Espresso Machines
+badge default · 3% off every category	10%	7%
+
+Sports & Outdoors > Fitness Equipment > Dumbbells
+badge default · 3% off every category	10%	7%
+
+Sports & Outdoors > Fitness Equipment > Treadmills
+badge default · 3% off every category	10%	7%
+
+Sports & Outdoors > Outdoor Gear > Camping Tents
+badge default · 3% off every category	10%	7%
+
+Toys & Games > Board Games > Strategy Games > Chess Sets
+badge default · 3% off every category	10%	7%
+
+Shown for up to 60 leaf categories. On a ৳10,000 delivery the commission is the after-rate percentage.
+
+Category overrides
+
+A per-category discount replaces the badge default for that exact category. History is kept.
+
+Category
+Select category…
+Beauty & Personal Care
+Beauty & Personal Care > Hair Care
+Beauty & Personal Care > Hair Care > Shampoo & Conditioner
+Beauty & Personal Care > Hair Care > Shampoo & Conditioner > Shampoo
+Beauty & Personal Care > Skincare
+Beauty & Personal Care > Skincare > Face Care
+Beauty & Personal Care > Skincare > Face Care > Moisturizers
+Beauty & Personal Care > Skincare > Face Care > Serums
+Books & Media
+Books & Media > Books
+Books & Media > Books > Fiction
+c23dbg2-cat
+c26amux2hn77-ca1
+c26amux2hn77-ca2
+c26amux2hn77-cb1
+c26amux2hn77-cb2
+c26amux2hn77-cc1
+c26amux2hn77-ce1
+c26amux2hn77-ce2
+c26amux2hn77-cg1
+c26amux2hn77-cu1
+c26amux2hn77-cu2
+c26amux2hn77-cw1
+Electronics
+Electronics > Laptops
+Electronics > Laptops > Business Laptops
+Electronics > Laptops > Business Laptops > Ultrabooks
+Electronics > Laptops > Business Laptops > Ultrabooks > Intel Core Ultra
+Electronics > Laptops > Gaming Laptops
+Electronics > Laptops > Gaming Laptops > High Performance
+Electronics > Laptops > Gaming Laptops > High Performance > RTX 4000 Series
+Electronics > Mobile Phones
+Electronics > Mobile Phones > Smartphones
+Electronics > Mobile Phones > Smartphones > Android Phones
+Electronics > Mobile Phones > Smartphones > Android Phones > Google Pixel
+Electronics > Mobile Phones > Smartphones > Android Phones > Samsung Galaxy
+Electronics > Mobile Phones > Smartphones > iPhones
+Electronics > Mobile Phones > Smartphones > iPhones > iPhone 15 Series
+Fashion
+Fashion > Men's Clothing
+Fashion > Men's Clothing > Shirts
+Fashion > Men's Clothing > Shirts > Casual Shirts
+Fashion > Men's Clothing > Shirts > Formal Shirts
+Fashion > Women's Clothing
+Fashion > Women's Clothing > Dresses
+Fashion > Women's Clothing > Dresses > Evening Dresses
+Fashion > Women's Clothing > Dresses > Summer Dresses
+Home & Kitchen
+Home & Kitchen > Furniture
+Home & Kitchen > Furniture > Bedroom
+Home & Kitchen > Furniture > Bedroom > Beds
+Home & Kitchen > Furniture > Bedroom > Beds > King Size Beds
+Home & Kitchen > Furniture > Living Room
+Home & Kitchen > Furniture > Living Room > Sofas
+Home & Kitchen > Furniture > Living Room > Sofas > Leather Sofas
+Home & Kitchen > Kitchen Appliances
+Home & Kitchen > Kitchen Appliances > Small Appliances
+Home & Kitchen > Kitchen Appliances > Small Appliances > Coffee Makers
+Home & Kitchen > Kitchen Appliances > Small Appliances > Coffee Makers > Espresso Machines
+Sports & Outdoors
+Sports & Outdoors > Fitness Equipment
+Sports & Outdoors > Fitness Equipment > Dumbbells
+Sports & Outdoors > Fitness Equipment > Treadmills
+Sports & Outdoors > Outdoor Gear
+Sports & Outdoors > Outdoor Gear > Camping Tents
+Toys & Games
+Toys & Games > Board Games
+Toys & Games > Board Games > Strategy Games
+Toys & Games > Board Games > Strategy Games > Chess Sets
+Type
+Same amount off
+Percent off the rate
+Value
+Save
+
+No category overrides — every category uses the badge discount.
+
+Vendor assignment
+
+Assign or remove vendors one at a time; auto badges are refreshed by the daily job. Expiry is optional.
+
+1 assigned · 7 qualify now
+Sync auto
+VENDOR	MODE	ELIGIBLE	EXPIRES	ACTION
+0 orders · ★ 0.0	—	Yes	—	
+Assign
+[TEST] Vendor Two Store0 orders · ★ 0.0	—	Yes	—	
+Assign
+1c14-v-17911254183670 orders · ★ 0.0	Manual	Yes	
+	
+Remove
+1c14-v-17911267910020 orders · ★ 0.0	—	Yes	—	
+Assign
+1c14-v-17911269891600 orders · ★ 0.0	—	Yes	—	
+Assign
+1c14-v-17911278838020 orders · ★ 0.0	—	Yes	—	
+Assign
+Finixmart1 orders · ★ 0.0	—	Yes	—	
+Assign
+
+Showing page 1 of 1 · 7 records · 25 per page
+
+Previous
+1
+Next
+
+Expiry is informational for pricing today: the resolver applies the badge discount regardless of this date.

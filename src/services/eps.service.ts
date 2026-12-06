@@ -32,6 +32,43 @@ function computeXHash(hashKey: string, value: string): string {
   return crypto.createHmac("sha512", Buffer.from(hashKey, "utf8")).update(value, "utf8").digest("base64");
 }
 
+const EPS_TIMEOUT_MS = 20_000;
+// EPS's engine intermittently answers HTTP 200 + ErrorCode 500 for a payload
+// that succeeded a minute earlier (observed on their sandbox). A failed
+// InitializeEPS creates nothing — no TransactionId is returned — so retrying
+// the same merchantTransactionId is safe.
+const EPS_RETRY_DELAYS_MS = [400, 1200];
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** EPS signals failures with a numeric ErrorCode inside an HTTP 200 body (0/absent = ok). */
+function epsErrorCode(data: any): number | null {
+  const raw = data?.ErrorCode;
+  if (raw === undefined || raw === null || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Temporary failures: EPS engine 5xx, HTTP 5xx, or a dead connection/timeout. */
+function isTransientEpsFailure(error: any): boolean {
+  const status = Number(error?.response?.status);
+  if (status >= 500) return true;
+  const code = epsErrorCode(error?.response?.data);
+  if (code !== null && code >= 500) return true;
+  const text = `${error?.code ?? ""} ${error?.message ?? ""}`;
+  return /ECONN(ABORTED|RESET|REFUSED)|ETIMEDOUT|EAI_AGAIN|socket hang up|timeout of/i.test(text);
+}
+
+function describeEpsFailure(error: any): string {
+  const data = error?.response?.data;
+  const message = data?.ErrorMessage || error?.message || "unknown error";
+  const parts = [
+    epsErrorCode(data) !== null ? `code ${epsErrorCode(data)}` : null,
+    error?.response?.status ? `HTTP ${error.response.status}` : null,
+  ].filter(Boolean);
+  return parts.length ? `${message} (${parts.join(", ")})` : message;
+}
+
 interface EpsCredentialRow {
   id: string;
   username: string | null;
@@ -79,7 +116,7 @@ export class EpsService {
       const response = await axios.post(
         `${baseUrl}/v1/Auth/GetToken`,
         { userName: credential.username, password: credential.password },
-        { headers: { "x-hash": xHash, "Content-Type": "application/json" } },
+        { headers: { "x-hash": xHash, "Content-Type": "application/json" }, timeout: EPS_TIMEOUT_MS },
       );
 
       const { token, expireDate, errorMessage, errorCode } = response.data;
@@ -87,9 +124,12 @@ export class EpsService {
         throw new Error(errorMessage || "EPS GetToken failed");
       }
 
+      // EPS sends a formatted date; an unparseable value must not crash the
+      // cache write (the token itself is still valid for this request).
+      const expiresAt = expireDate ? new Date(expireDate) : null;
       await prisma.paymentCredential.update({
         where: { id: credential.id },
-        data: { accessToken: token, tokenExpiresAt: new Date(expireDate) },
+        data: { accessToken: token, tokenExpiresAt: expiresAt && !Number.isNaN(expiresAt.getTime()) ? expiresAt : null },
       });
 
       return token;
@@ -167,24 +207,39 @@ export class EpsService {
       ProductCategory: "general",
     };
 
-    try {
-      const response = await axios.post(`${baseUrl}/v1/EPSEngine/InitializeEPS`, body, {
-        headers: {
-          "x-hash": xHash,
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-      });
+    const attempts = 1 + EPS_RETRY_DELAYS_MS.length;
+    let lastError: any = null;
 
-      const { TransactionId, RedirectURL, ErrorMessage, ErrorCode } = response.data;
-      if (ErrorCode || !RedirectURL) {
-        throw new Error(ErrorMessage || "EPS InitializeEPS failed");
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        const response = await axios.post(`${baseUrl}/v1/EPSEngine/InitializeEPS`, body, {
+          headers: {
+            "x-hash": xHash,
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          timeout: EPS_TIMEOUT_MS,
+        });
+
+        const data = response.data ?? {};
+        const code = epsErrorCode(data);
+        if (!data.RedirectURL || (code !== null && code !== 0)) {
+          // Same shape the axios rejection would have: lets the retry/error
+          // helpers see the ErrorCode that caused the failure.
+          const failure: any = new Error(data.ErrorMessage || "EPS InitializeEPS failed");
+          failure.response = { status: response.status, data };
+          throw failure;
+        }
+
+        return { transactionId: data.TransactionId, redirectUrl: data.RedirectURL };
+      } catch (error: any) {
+        lastError = error;
+        if (attempt === attempts - 1 || !isTransientEpsFailure(error)) break;
+        await sleep(EPS_RETRY_DELAYS_MS[attempt]);
       }
-
-      return { transactionId: TransactionId, redirectUrl: RedirectURL };
-    } catch (error: any) {
-      throw new Error(`EPS InitializeEPS failed: ${error.response?.data?.ErrorMessage || error.message}`);
     }
+
+    throw new Error(`EPS InitializeEPS failed: ${describeEpsFailure(lastError)}`);
   }
 
   /**
@@ -215,6 +270,7 @@ export class EpsService {
         {
           params: { merchantTransactionId },
           headers: { "x-hash": xHash, Authorization: `Bearer ${token}` },
+          timeout: EPS_TIMEOUT_MS,
         },
       );
 

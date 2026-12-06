@@ -1,5 +1,6 @@
 import { PayoutService } from './payout.service';
 import { PrismaClient } from '@prisma/client';
+import { legacyPayoutFlowEnabled } from '../config/payout-flags.ts';
 const prisma = new PrismaClient();
 
 
@@ -7,6 +8,11 @@ const payoutService = new PayoutService();
 
 export class CronService {
   async runWeeklyPayouts() {
+    // Off by default; skipped once PAYOUT_BATCH_ENABLED takes over.
+    if (!legacyPayoutFlowEnabled()) {
+      console.log('[cron] weekly payouts skipped: legacy payout flow is disabled');
+      return;
+    }
     try {
       const activeVendors = await prisma.vendor.findMany({
         where: { status: 'ACTIVE' }

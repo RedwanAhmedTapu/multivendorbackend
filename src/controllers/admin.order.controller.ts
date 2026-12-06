@@ -714,6 +714,41 @@ export const AdminOrderController = {
     }
   },
   /**
+   * Resume a refund stuck in APPROVED/PROCESSING after a failed execution.
+   * POST /api/admin-orders/refunds/:refundId/process
+   * Body: { isGoodwill?: boolean }
+   */
+  async processApprovedRefund(req: Request, res: Response) {
+    try {
+      const adminId = req.user?.rawId ?? req.user?.id;
+      if (!adminId)
+        return res
+          .status(401)
+          .json({ success: false, message: "Unauthorized" });
+      const { refundId } = req.params;
+      const result = await AdminOrderService.resumeRefund(
+        refundId,
+        adminId,
+        !!req.body?.isGoodwill,
+      );
+      return res.json({
+        success: true,
+        data: result,
+        message: "Refund processed",
+      });
+    } catch (error: any) {
+      if (error instanceof RefundStateConflictError) {
+        return res.status(409).json({ success: false, code: error.code, message: error.message });
+      }
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: error.message || "Failed to process refund",
+        });
+    }
+  },
+  /**
    * Reject a pending return/refund request
    * PATCH /api/admin-orders/refunds/:refundId/reject
    */

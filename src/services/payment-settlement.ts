@@ -38,6 +38,14 @@ export interface SettleArgs {
   orderId: string;
   paymentId: string;
   amount: unknown;
+  /**
+   * When the GATEWAY says the payment completed (not when the callback
+   * arrived). Only a timezone-explicit timestamp is accepted — see
+   * parseGatewayTimestamp. Used solely for the 30-minute payment window:
+   * money completed after the deadline is recorded unapplied; a late
+   * callback for an in-window payment still settles.
+   */
+  completedAt?: Date | null;
   /** Reconciliation record fields when the money can't be applied. */
   gateway: string;
   gatewayRef?: string | null;
@@ -56,7 +64,7 @@ export async function settleVerifiedPayment(db: any, a: SettleArgs): Promise<{ o
   return db.$transaction(async (tx: any) => {
     await lockOrderForPaymentSettlement(tx, a.orderId);
 
-    const reason = await classifyVerifiedPayment(tx, a.orderId, a.paymentId);
+    const reason = await classifyVerifiedPayment(tx, a.orderId, a.paymentId, a.completedAt ?? null);
     if (reason === "SELF_APPLIED" || reason === "SELF_RECORDED") return { outcome: "ALREADY" as const };
     if (isUnappliedReason(reason)) {
       await recordUnappliedPayment(tx, {
@@ -121,4 +129,20 @@ export async function settleVerifiedPayment(db: any, a: SettleArgs): Promise<{ o
 /** The stockHold marker a HELD payment carries (unchanged from H1). */
 export function stockHoldMeta(at: Date) {
   return { stockHold: { reason: STOCK_HOLD_REASON, at: at.toISOString() } };
+}
+
+/**
+ * Best-effort parse of a gateway-reported completion timestamp. Only
+ * timezone-explicit values (ISO-8601 with `Z` or `±HH:MM`) are trusted —
+ * gateways that report naive local datetimes ("YYYY-MM-DD HH:mm:ss") return
+ * null rather than risk a wrong timezone shifting a payment across the
+ * deadline. null means "unknown": the payment window check is skipped and
+ * the verified payment settles normally.
+ */
+export function parseGatewayTimestamp(value: unknown): Date | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const v = value.trim();
+  if (!/(Z|[+-]\d{2}:?\d{2})$/i.test(v)) return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
 }

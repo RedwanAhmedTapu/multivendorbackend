@@ -1,6 +1,7 @@
 // src/modules/payouts/payout.jobs.ts
 //   payout:auto-propose   on payout days, when the policy's autoPropose is on,
-//                         drafts one batch. It never approves and never pays.
+//                         drafts one batch into PENDING_APPROVAL. It never
+//                         approves and never pays.
 
 import type { JobDefinition } from "../../jobs/job-runner.ts";
 import { payoutService, type PayoutService } from "./payout.service.ts";

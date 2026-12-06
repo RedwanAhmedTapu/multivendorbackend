@@ -9,6 +9,9 @@
 //   - ORDER_CANCELLED    — the order was cancelled / refunded before the money
 //     arrived;
 //   - ORDER_NOT_PAYABLE  — the order moved past PENDING without this payment.
+//   - PAYMENT_WINDOW_EXPIRED — verified money for an order whose 30-minute
+//     online-payment window had already closed when the gateway says the
+//     payment completed (a session opened before expiry, paid late).
 // Before Phase 5 such a payment was silently dropped (SSLCommerz returned
 // early, EPS/PayStation overwrote the order's status). Now it is RECORDED on
 // the payment row — meta.reconciliation — together with an audit row, under
@@ -22,7 +25,7 @@
 
 export const PAYMENT_UNAPPLIED_AUDIT = "PAYMENT_RECEIVED_NOT_APPLIED";
 
-export type UnappliedReason = "ORDER_ALREADY_PAID" | "ORDER_CANCELLED" | "ORDER_NOT_PAYABLE";
+export type UnappliedReason = "ORDER_ALREADY_PAID" | "ORDER_CANCELLED" | "ORDER_NOT_PAYABLE" | "PAYMENT_WINDOW_EXPIRED";
 
 /** Payment states that mean "this money is the order's" (refunds keep the original row). */
 const PAID_LIKE = ["PAID", "PARTIALLY_REFUNDED", "REFUNDED"];
@@ -55,13 +58,17 @@ export async function classifyVerifiedPayment(
   db: any,
   orderId: string,
   paymentId: string,
+  completedAt?: Date | null,
 ): Promise<UnappliedReason | "SELF_APPLIED" | "SELF_RECORDED" | null> {
   const self = await db.payment.findUnique({ where: { id: paymentId }, select: { status: true, meta: true } });
   if (!self) throw new Error("Payment not found");
   if (PAID_LIKE.includes(self.status)) return "SELF_APPLIED";
   if (reconciliationOf(self.meta)) return "SELF_RECORDED";
 
-  const order = await db.order.findUnique({ where: { id: orderId }, select: { status: true, paymentStatus: true } });
+  const order = await db.order.findUnique({
+    where: { id: orderId },
+    select: { status: true, paymentStatus: true, paymentDeadlineAt: true },
+  });
   if (!order) throw new Error("Order not found");
   if (order.status === "CANCELLED" || order.status === "REFUNDED") return "ORDER_CANCELLED";
 
@@ -72,11 +79,23 @@ export async function classifyVerifiedPayment(
   );
   if (otherPaid || order.paymentStatus !== "PENDING") return "ORDER_ALREADY_PAID";
   if (order.status !== "PENDING") return "ORDER_NOT_PAYABLE";
+  // 30-minute payment window: only a gateway-reported completion time AFTER
+  // the deadline makes the money unapplied. A late-arriving callback for a
+  // payment completed inside the window still settles (completedAt absent or
+  // within the window → apply normally).
+  if (
+    order.paymentDeadlineAt &&
+    completedAt instanceof Date &&
+    !Number.isNaN(completedAt.getTime()) &&
+    completedAt.getTime() > new Date(order.paymentDeadlineAt).getTime()
+  ) {
+    return "PAYMENT_WINDOW_EXPIRED";
+  }
   return null;
 }
 
 export const isUnappliedReason = (r: unknown): r is UnappliedReason =>
-  r === "ORDER_ALREADY_PAID" || r === "ORDER_CANCELLED" || r === "ORDER_NOT_PAYABLE";
+  r === "ORDER_ALREADY_PAID" || r === "ORDER_CANCELLED" || r === "ORDER_NOT_PAYABLE" || r === "PAYMENT_WINDOW_EXPIRED";
 
 // ── Phase 5 / Step 3: unverified failure reports ────────────────────────────
 // A fail / cancel callback the gateway's own API could not confirm changes no

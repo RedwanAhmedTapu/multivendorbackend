@@ -1,0 +1,13 @@
+import puppeteer from "puppeteer-core";
+const CHROME = "C:/Program Files/Google/Chrome/Application/chrome.exe";
+const b = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--window-size=1440,900"] });
+const pg = await b.newPage();
+await pg.setViewport({ width: 1440, height: 900 });
+await pg.goto("http://localhost:3000/login", { waitUntil: "networkidle2", timeout: 60000 });
+await new Promise(r => setTimeout(r, 3000));
+const inputs = await pg.$$eval("input", els => els.map(e => ({ type: e.type, name: e.name, ph: e.placeholder, id: e.id })));
+console.log(JSON.stringify(inputs, null, 1));
+const btns = await pg.$$eval("button", els => els.map(e => e.textContent?.trim()).filter(Boolean).slice(0, 20));
+console.log("BTNS:", JSON.stringify(btns));
+await pg.screenshot({ path: "_shot_login.png" });
+await b.close();

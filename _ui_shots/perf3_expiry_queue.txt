@@ -1,0 +1,99 @@
+URL: http://localhost:3000/admin-dashboard/vendormanage/performance
+TABS: Scoreboard:false | Expiry queue:true | Score config:false
+
+FinixMart
+ADMIN DASHBOARD
+Dashboard
+Account Security
+Vendors
+All Vendors
+Vendor Payouts
+Commission
+Performance
+Customers
+All Customers
+Customer Reviews
+Live Chat
+Employees
+My HR
+Orders
+All Orders
+Review Queue
+Payment Reconciliation
+Refunds
+Accounting
+Categories
+Categories
+Bulk Categories
+Add Brand
+Brand Management
+Products
+All Products
+Product Recommendations
+Locations
+Courier & Shipping
+Providers
+Credentials
+Location Sync
+Mapping
+Pickup Stores
+Offers & Coupons
+All Offers
+Add Offer
+Promotions & Programmes
+Email & SMS Campaigns
+Advertisements
+Subscriptions & Memberships
+Plans & Subscriptions
+Agents
+Settings
+Themes & Layouts
+Product Card Design
+Global Color Palette
+Content
+Banners
+Campaign
+Blogs
+FAQ
+RA
+Redwan Ahmed
+01951959919
+ADMIN
+Session Active
+Logout
+Vendor performance
+
+Grades and metrics come from the nightly snapshot — never a live aggregate. Scores are informational and are not wired into commission, payouts or badges.
+
+Shadow mode — admin only
+Refresh
+Scoreboard
+Expiry queue
+Score config
+Documents missing an expiry date2
+
+Approved or expiry-unknown documents of a time-boxed type. Record the date once; sending the same date again writes nothing. A future date revives an expired document to approved.
+
+VENDOR	DOCUMENT	VERIFICATION	UPLOADED	LAST UPDATED	
+
+
+Finixmart
+
+ACTIVE	
+
+Trade license
+
+trade license
+
+	APPROVED	04 Sept 2026	09 Sept 2026(updated)	Set expiry
+
+
+Finixmart
+
+ACTIVE	
+
+VAT certificate
+
+vat certificate
+
+	APPROVED	04 Sept 2026	09 Sept 2026(updated)	Set expiry

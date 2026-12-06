@@ -1,0 +1,110 @@
+URL: http://localhost:3000/admin-dashboard/accounting?tab=ledger
+
+FinixMart
+ADMIN DASHBOARD
+Dashboard
+Account Security
+Vendors
+All Vendors
+Vendor Payouts
+Commission
+Performance
+Customers
+All Customers
+Customer Reviews
+Live Chat
+Employees
+My HR
+Orders
+All Orders
+Review Queue
+Payment Reconciliation
+Refunds
+Accounting
+Categories
+Categories
+Bulk Categories
+Add Brand
+Brand Management
+Products
+All Products
+Product Recommendations
+Locations
+Courier & Shipping
+Providers
+Credentials
+Location Sync
+Mapping
+Pickup Stores
+Offers & Coupons
+All Offers
+Add Offer
+Promotions & Programmes
+Email & SMS Campaigns
+Advertisements
+Subscriptions & Memberships
+Plans & Subscriptions
+Agents
+Settings
+Themes & Layouts
+Product Card Design
+Global Color Palette
+Content
+Banners
+Campaign
+Blogs
+FAQ
+RA
+Redwan Ahmed
+01951959919
+ADMIN
+Session Active
+Logout
+Accounting
+
+Platform ledger, vouchers, accounts and reports
+
+06 Dec 2026
+Overview
+Vouchers
+New Voucher
+Chart of Accounts
+Periods
+Trial Balance
+Ledger
+Ledger statements
+
+Every posting for a single account, with a running balance
+
+Export
+Print
+Account
+Select an account
+[ADM-AST-0001] Receivable from Payment Gateway (SSLCommerz)
+[ADM-AST-0002] Receivable from Courier (COD)
+[ADM-AST-0003] Receivable from Courier (Claims)
+[ADM-AST-0004] Cash in Operating Bank Account
+[ADM-AST-0005] Input Tax Recoverable (VAT/GST)
+[ADM-EXP-0001] Platform Discount Expense
+[ADM-EXP-0002] Payment Gateway Fees Expense
+[ADM-EXP-0003] COD Collection Fees Expense
+[ADM-EXP-0004] Courier Delivery Fees Expense
+[ADM-EXP-0005] Courier Return Delivery Expense
+[ADM-EXP-0006] Lost in Transit Expense
+[ADM-EXP-0007] Goodwill/Platform Compensation
+[ADM-INC-0001] Platform Commission Income
+[ADM-INC-0002] Courier Delivery Income
+[ADM-LIB-0001] AP — Globar Logistic Group (Liability)
+[ADM-LIB-0002] Customer Deposit Liability
+[ADM-LIB-0003] Vendor Payables
+[ADM-LIB-0004] Payable to Courier
+[ADM-LIB-0005] Payable to Payment Gateway (Refunds)
+[ADM-LIB-0006] Store Credit Liability
+[ADM-LIB-0007] Output Tax Payable (VAT/GST)
+Date range (optional)
+Pick a start and end date
+View
+
+Select an account
+
+Choose an account (and optionally a date range), then click View to load its ledger.

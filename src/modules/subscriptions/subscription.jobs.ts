@@ -4,7 +4,7 @@
 // idempotent and none decides access: the entitlement check reads the dates.
 //   subs:expiry-sweep       ACTIVE past end + grace → EXPIRED (+ event, notification)
 //   subs:offer-expiry       offers past their end → EXPIRED + after-expiry behaviour
-//                           (notify; SWITCH_PLAN opens a PENDING request, never a charge)
+//                           (notify only; SWITCH_PLAN invites a new plan, never a charge)
 //   subs:renewal-reminder   one reminder per vendor per end date
 
 import type { JobDefinition } from "../../jobs/job-runner.ts";

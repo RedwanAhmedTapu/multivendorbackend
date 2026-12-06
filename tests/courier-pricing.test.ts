@@ -28,6 +28,13 @@ import courierService, {
   LiveCourierQuotesDisabledError,
   isValidCourierDeliveryCharge,
 } from "../src/services/courier.service.ts";
+import { setActiveEnvironmentReaderForTests } from "../src/modules/courier/active-environment.ts";
+
+// These tests exercise the pre-existing PRODUCTION provider catalogue (the
+// Steadfast rule path), while the live environment now defaults to SANDBOX.
+// Default resolution is asserted in courier-booking-environment.test.ts, so
+// pin PRODUCTION here to keep the provider-pricing behaviour under test.
+setActiveEnvironmentReaderForTests(async () => ({ value: "PRODUCTION" }));
 
 type Row = Record<string, any>;
 
@@ -584,6 +591,110 @@ test("preserves explicitly authorized free shipping via Steadfast rule in live q
       const out = await courierService.getLowestDeliveryQuote([WH], DEST, 1);
       assert.equal(out.charge, 0, "Steadfast authorized free shipping accepted");
       assert.equal(out.courierName, "Steadfast");
+    } finally {
+      env.restore();
+    }
+  });
+});
+
+// ── Cheapest provider through the STORED-RULE path ──────────────────────────
+// getLowestStoredDeliveryCharge prices every active provider that can serve
+// the route and keeps the cheapest applicable rule. All three providers, same
+// route, delivery only (NORMAL, platform-wide).
+
+const routeRule = (providerId: string, basePrice: number, over: Row = {}): Row =>
+  rule({ courierProviderId: providerId, toLocationId: DEST, basePrice, ...over });
+
+test("stored rates: the cheapest of Pathao 120 / RedX 100 / Steadfast 140 wins (RedX)", async () => {
+  await withEnv({ NODE_ENV: "development", COURIER_LIVE_QUOTES: undefined }, async () => {
+    const env = install({
+      providers: ["pathao", "redx", "steadfast"],
+      rules: [
+        routeRule("pathao", 120),
+        routeRule("redx", 100),
+        routeRule("steadfast", 140),
+      ],
+    });
+    try {
+      const best = await courierService.getLowestStoredDeliveryCharge([WH], DEST, 1);
+      assert.equal(best.charge, 100);
+      assert.equal(best.courierName, "RedX");
+      assert.equal(best.courierProviderId, "redx");
+
+      const queried = new Set(
+        env.log.ruleWheres.map((w) => w.courierProviderId).filter(Boolean),
+      );
+      assert.deepEqual([...queried].sort(), ["pathao", "redx", "steadfast"], "all three providers priced");
+    } finally {
+      env.restore();
+    }
+  });
+});
+
+test("stored rates: inactive and expired rules never win", async () => {
+  await withEnv({ NODE_ENV: "development", COURIER_LIVE_QUOTES: undefined }, async () => {
+    const env = install({
+      providers: ["pathao", "redx", "steadfast"],
+      rules: [
+        routeRule("pathao", 120),
+        routeRule("redx", 100, { isActive: false }),
+        routeRule("steadfast", 140, { validTo: PAST }),
+      ],
+    });
+    try {
+      const best = await courierService.getLowestStoredDeliveryCharge([WH], DEST, 1);
+      assert.equal(best.courierName, "Pathao");
+      assert.equal(best.charge, 120, "the two cheaper-but-unusable rules are ignored");
+    } finally {
+      env.restore();
+    }
+  });
+});
+
+test("stored rates: the weight band decides which rule applies", async () => {
+  await withEnv({ NODE_ENV: "development", COURIER_LIVE_QUOTES: undefined }, async () => {
+    const env = install({
+      providers: ["pathao", "steadfast"],
+      rules: [
+        routeRule("pathao", 50, { maxWeight: 1 }), // only for <= 1 kg
+        routeRule("pathao", 90, { maxWeight: 5 }), // applies at 3 kg
+        routeRule("steadfast", 60, { minWeight: 4 }), // not yet heavy enough
+      ],
+    });
+    try {
+      const best = await courierService.getLowestStoredDeliveryCharge([WH], DEST, 3);
+      assert.equal(best.courierName, "Pathao");
+      assert.equal(best.charge, 90, "50 is out of band, 60 does not start until 4 kg");
+    } finally {
+      env.restore();
+    }
+  });
+});
+
+test("stored rates: a provider with no applicable rule is simply skipped", async () => {
+  await withEnv({ NODE_ENV: "development", COURIER_LIVE_QUOTES: undefined }, async () => {
+    const env = install({
+      providers: ["pathao", "redx", "steadfast"],
+      rules: [routeRule("pathao", 120), routeRule("steadfast", 140)],
+    });
+    try {
+      const best = await courierService.getLowestStoredDeliveryCharge([WH], DEST, 1);
+      assert.equal(best.courierName, "Pathao");
+      assert.equal(best.charge, 120);
+    } finally {
+      env.restore();
+    }
+  });
+});
+
+test("stored rates: no applicable rule for any provider → 'No courier available'", async () => {
+  await withEnv({ NODE_ENV: "development", COURIER_LIVE_QUOTES: undefined }, async () => {
+    const env = install({ providers: ["pathao", "redx", "steadfast"], rules: [] });
+    try {
+      await assert.rejects(
+        courierService.getLowestStoredDeliveryCharge([WH], DEST, 1),
+        /No courier available for this delivery route/,
+      );
     } finally {
       env.restore();
     }

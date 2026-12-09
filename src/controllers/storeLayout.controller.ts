@@ -122,18 +122,22 @@ export class StoreDecorationController {
   /** POST /decorations/:id/components */
   async addComponent(req: Request, res: Response) {
     try {
+      const vendorId = req.user.vendorId;
+      await svc.assertVendorDecoration(req.params.id, vendorId);
       const input: CreateComponentInput = {
         ...req.body,
         decorationId: req.params.id,
       };
       const data = await svc.addComponent(input);
       ok(res, data, 201);
-    } catch (e) { fail(res, e); }
+    } catch (e) { fail(res, e, e instanceof Error && e.message === 'Decoration not found' ? 404 : 400); }
   }
 
   /** PATCH /decorations/:id/components/:componentId */
   async updateComponent(req: Request, res: Response) {
     try {
+      const vendorId = req.user.vendorId;
+      await svc.assertVendorComponent(req.params.componentId, req.params.id, vendorId);
       const input: UpdateComponentInput = req.body;
       const data = await svc.updateComponent(
         req.params.componentId,
@@ -141,15 +145,17 @@ export class StoreDecorationController {
         input,
       );
       ok(res, data);
-    } catch (e) { fail(res, e); }
+    } catch (e) { fail(res, e, e instanceof Error && e.message === 'Component not found' ? 404 : 400); }
   }
 
   /** DELETE /decorations/:id/components/:componentId */
   async deleteComponent(req: Request, res: Response) {
     try {
+      const vendorId = req.user.vendorId;
+      await svc.assertVendorComponent(req.params.componentId, req.params.id, vendorId);
       await svc.deleteComponent(req.params.componentId, req.params.id);
       ok(res, { message: 'Component deleted' });
-    } catch (e) { fail(res, e); }
+    } catch (e) { fail(res, e, e instanceof Error && e.message === 'Component not found' ? 404 : 400); }
   }
 
   /** PUT /decorations/:id/components/reorder
@@ -157,13 +163,19 @@ export class StoreDecorationController {
    */
   async reorderComponents(req: Request, res: Response) {
     try {
+      const vendorId = req.user.vendorId;
       const { orderedIds } = req.body as { orderedIds: string[] };
       if (!Array.isArray(orderedIds)) {
         return fail(res, new Error('orderedIds must be an array'));
       }
+      await svc.assertVendorDecoration(req.params.id, vendorId);
+      const owned = new Set(await svc.decorationComponentIds(req.params.id));
+      if (!orderedIds.every((id) => owned.has(id))) {
+        return fail(res, new Error('Component not found'), 404);
+      }
       await svc.reorderComponents(req.params.id, orderedIds);
       ok(res, { message: 'Reordered' });
-    } catch (e) { fail(res, e); }
+    } catch (e) { fail(res, e, e instanceof Error && e.message === 'Decoration not found' ? 404 : 400); }
   }
 
   /** PUT /decorations/:id/components/:componentId/products
@@ -171,14 +183,16 @@ export class StoreDecorationController {
    */
   async setComponentProducts(req: Request, res: Response) {
     try {
+      const vendorId = req.user.vendorId;
       const { productIds } = req.body as { productIds: string[] };
+      await svc.assertVendorComponent(req.params.componentId, req.params.id, vendorId);
       const data = await svc.setComponentProducts(
         req.params.componentId,
         req.params.id,
         productIds ?? [],
       );
       ok(res, data);
-    } catch (e) { fail(res, e); }
+    } catch (e) { fail(res, e, e instanceof Error && e.message === 'Component not found' ? 404 : 400); }
   }
 
   /** PUT /decorations/:id/components/:componentId/categories
@@ -186,14 +200,16 @@ export class StoreDecorationController {
    */
   async setComponentCategories(req: Request, res: Response) {
     try {
+      const vendorId = req.user.vendorId;
       const { categoryIds } = req.body as { categoryIds: string[] };
+      await svc.assertVendorComponent(req.params.componentId, req.params.id, vendorId);
       const data = await svc.setComponentCategories(
         req.params.componentId,
         req.params.id,
         categoryIds ?? [],
       );
       ok(res, data);
-    } catch (e) { fail(res, e); }
+    } catch (e) { fail(res, e, e instanceof Error && e.message === 'Component not found' ? 404 : 400); }
   }
 
   // ── Banner Customization ───────────────────

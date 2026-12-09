@@ -9,6 +9,9 @@ import { actorFrom } from "../utils/chat-access.ts";
 
 const service = new ConversationService();
 
+/** Cuid-shaped sentinel for "the support inbox" — see resolveCounterpart. */
+export const SUPPORT_INBOX_ID = "csupportinbox0000000000001";
+
 type Counterpart = { id: string; type: ParticipantType; displayName: string; displayImage?: string | null };
 
 /**
@@ -40,6 +43,22 @@ async function resolveCounterpart(
   if (type === "USER_SUPPORT" || type === "VENDOR_SUPPORT") {
     const expected = type === "USER_SUPPORT" ? "CUSTOMER" : "VENDOR";
     if (myType !== expected || (other.type !== "ADMIN" && other.type !== "EMPLOYEE")) return { status: 403, error: "Forbidden" };
+    // SUPPORT_INBOX_ID sentinel (cuid-shaped so it passes DTO validation): the
+    // requester doesn't know a staff id — resolve it to a deterministic active
+    // admin-side employee (prefer support staff). Any support staff can still
+    // reply via the viaSupport access path, so the picked row is only the
+    // conversation's "FinixMart Support" face + dedupe key.
+    if (other.id === SUPPORT_INBOX_ID) {
+      const staff = await prisma.employee.findMany({
+        where: { isActive: true, vendorId: null },
+        orderBy: { createdAt: "asc" },
+        take: 50,
+        select: { id: true, permissions: true, user: { select: { role: true } } },
+      });
+      const pick = staff.find((e) => e.user?.role === "ADMIN" || !!(e.permissions as Record<string, unknown> | null)?.customerSupport);
+      if (!pick) return notFound;
+      return { participant: { id: pick.id, type: "EMPLOYEE", displayName: "FinixMart Support", displayImage: null } };
+    }
     const employee = await prisma.employee.findUnique({ where: { id: other.id }, select: { isActive: true, vendorId: true } });
     if (!employee || !employee.isActive || employee.vendorId) return notFound;
     return { participant: other };

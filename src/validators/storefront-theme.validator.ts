@@ -42,7 +42,32 @@ export const CATEGORY_STRIP_VARIANTS = ['circles', 'tiles', 'horizontal-nav', 'm
 export const CATEGORY_SOURCES = ['top-level', 'featured'] as const;
 export const TRUST_STRIP_VARIANTS = ['strip', 'cards', 'compact', 'gradient'] as const;
 export const PRODUCT_GRID_VARIANTS = ['standard', 'dense', 'showcase'] as const;
-export const FOOTER_VARIANTS = ['standard'] as const;
+export const FOOTER_VARIANTS = ['standard', 'editorial', 'signature'] as const;
+
+// Global layout & spacing — admin-managed px per breakpoint bucket, mirrored
+// in multivendorsite/src/lib/storefront-theme/{registry,schema,model}.ts.
+export const SPACING_BREAKPOINTS = ['mobileSmall', 'mobile', 'largeMobile', 'tablet', 'laptop', 'desktop'] as const;
+export const APP_PROMO_VARIANTS = ['card', 'compact', 'banner'] as const;
+export const APP_PROMO_ORIENTATIONS = ['horizontal', 'vertical'] as const;
+// Approved chrome slots for the single appPromo instance (placement slots).
+// "between-sections" keeps the promo inside the home sections array; every
+// other value mounts the same appPromo settings into storefront chrome.
+// Twin of multivendorsite/src/lib/storefront-theme/registry.ts.
+export const PROMO_SLOTS = [
+  'topbar-left',
+  'topbar-right',
+  'below-topbar',
+  'navbar-left',
+  'navbar-right',
+  'below-navbar',
+  'hero-side',
+  'above-hero',
+  'below-hero',
+  'between-sections',
+  'footer-brand',
+  'footer-top',
+  'footer-bottom',
+] as const;
 // Layout presets (Phase 4): enums only, never raw px/rem/% values. Unknown
 // values fall back to undefined (= today's rendering) via `.catch(undefined)`.
 export const HEIGHT_PRESETS = ['compact', 'normal', 'comfortable'] as const;
@@ -83,6 +108,31 @@ const href = z
     'Use a relative path (/…), #anchor, https://…, mailto: or tel:',
   );
 const int = (min: number, max: number) => z.number().int().min(min).max(max);
+const px = int(0, 128);
+
+// Responsive spacing scale: every breakpoint key optional — unset values
+// inherit the next-lower configured bucket at render time.
+const spacingScale = z.strictObject({
+  mobileSmall: px.optional(),
+  mobile: px.optional(),
+  largeMobile: px.optional(),
+  tablet: px.optional(),
+  laptop: px.optional(),
+  desktop: px.optional(),
+});
+
+const layoutGrid = z.strictObject({
+  pagePaddingX: spacingScale.optional(),
+  sectionGapY: spacingScale.optional(),
+  sectionPaddingY: spacingScale.optional(),
+  footerGapY: spacingScale.optional(),
+});
+
+const sectionSpacingOverride = z.strictObject({
+  paddingX: spacingScale.optional(),
+  paddingY: spacingScale.optional(),
+  gap: spacingScale.optional(),
+});
 
 export const simpleLinkSchema = z.strictObject({
   id,
@@ -130,6 +180,23 @@ export const navItemSchema = z.strictObject({
 
 const visibility = z.strictObject({ mobile: z.boolean(), tablet: z.boolean(), desktop: z.boolean() });
 
+// App-promo placement (chrome slots). Optional so every existing config stays
+// valid; `slot` is required once the object is present. Twin of
+// multivendorsite/src/lib/storefront-theme/schema.ts.
+const promoSlot = z.enum(PROMO_SLOTS);
+const promoPlacementSchema = z.strictObject({
+  enabled: z.boolean().optional(),
+  slot: promoSlot,
+  responsive: z
+    .strictObject({
+      mobile: promoSlot.optional(),
+      tablet: promoSlot.optional(),
+    })
+    .optional(),
+  visibility: visibility.optional(),
+  compactPosition: z.enum(["navbar", "footer"]).optional(),
+});
+
 // enabled/visibility are optional so every Phase 1 config (and every published
 // draft) stays valid; omitted means enabled and visible on all devices.
 export const trustCardSchema = z.strictObject({
@@ -143,7 +210,7 @@ export const trustCardSchema = z.strictObject({
   visibility: visibility.optional(),
 });
 
-const sectionBase = { id, enabled: z.boolean(), visibility };
+const sectionBase = { id, enabled: z.boolean(), visibility, spacing: sectionSpacingOverride.optional() };
 const emptySettings = z.record(z.string(), z.never());
 
 export const homeSectionSchema = z.discriminatedUnion('type', [
@@ -200,6 +267,26 @@ export const homeSectionSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     ...sectionBase,
+    type: z.literal('appPromo'),
+    variant: z.enum(APP_PROMO_VARIANTS),
+    settings: z.strictObject({
+      title: requiredText(60),
+      subtitle: plainText(120).nullable(),
+      imageUrl: z
+        .string()
+        .trim()
+        .max(500)
+        .regex(/^(\/(?!\/)[^\s<>"']*|https:\/\/[^\s<>"']+)$/, 'Use a site path (/…) or https://…')
+        .nullable(),
+      iosUrl: href.nullable(),
+      androidUrl: href.nullable(),
+      showQr: z.boolean(),
+      showButtons: z.boolean(),
+      orientation: z.enum(APP_PROMO_ORIENTATIONS).optional(),
+    }),
+  }),
+  z.strictObject({
+    ...sectionBase,
     type: z.literal('footer'),
     variant: z.enum(FOOTER_VARIANTS),
     settings: emptySettings,
@@ -235,6 +322,8 @@ const layoutOverrideSchema = z.strictObject({
         .optional(),
       container: optionalPreset(CONTAINER_WIDTHS),
       spacing: optionalPreset(SECTION_SPACINGS),
+      grid: layoutGrid.optional(),
+      promoPlacement: promoPlacementSchema.optional(),
     })
     .optional(),
 });
@@ -257,7 +346,11 @@ export const storefrontThemeConfigSchema = z.strictObject({
     }),
   pages: z.strictObject({
     home: z
-      .strictObject({ layout: z.enum(HOME_LAYOUTS), sections: z.array(homeSectionSchema).max(LIMITS.homeSections) })
+      .strictObject({
+        layout: z.enum(HOME_LAYOUTS),
+        sections: z.array(homeSectionSchema).max(LIMITS.homeSections),
+        promoPlacement: promoPlacementSchema.optional(),
+      })
       .superRefine((home, ctx) => {
         const dupe = uniqueIds(home.sections, 'section');
         if (dupe) ctx.addIssue({ code: 'custom', path: ['sections', ...dupe.path], message: dupe.message });
@@ -275,6 +368,7 @@ export const storefrontThemeConfigSchema = z.strictObject({
     .strictObject({
       container: optionalPreset(CONTAINER_WIDTHS),
       spacing: optionalPreset(SECTION_SPACINGS),
+      grid: layoutGrid.optional(),
     })
     .optional(),
   layoutOverrides: z

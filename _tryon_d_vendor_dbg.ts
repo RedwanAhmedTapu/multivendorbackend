@@ -1,0 +1,25 @@
+import puppeteer from "puppeteer-core";
+import jwt from "jsonwebtoken";
+import fs from "fs";
+const env = fs.readFileSync(".env", "utf8");
+const SECRET = env.match(/ACCESS_TOKEN_SECRET=(.+)/)![1].trim();
+const USER_ID = "cmiu7fduh0002h9ea78y4acau";
+const VENDOR_ID = "cmiu7fdrq0000h9eafdh98xru";
+const token = jwt.sign({ id: USER_ID, role: "VENDOR", emailorphone: "01876404904", vendorId: VENDOR_ID }, SECRET, { expiresIn: "2h" });
+const user = { id: VENDOR_ID, rawId: USER_ID, role: "VENDOR", vendorId: VENDOR_ID, name: "Finixmart", phone: "01876404904", email: "redwan25880@gmail.com", vendor: { storeName: "Finixmart", vendorType: "SHOP" } };
+const persistRoot = JSON.stringify({ auth: JSON.stringify({ user, accessToken: token }), _persist: JSON.stringify({ version: -1, rehydrated: true }) });
+const CHROME = "C:/Program Files/Google/Chrome/Application/chrome.exe";
+const b = await puppeteer.launch({ executablePath: CHROME, headless: true });
+const pg = await b.newPage();
+pg.on("response", r => { if (/auth|me|vendor/i.test(r.url()) && r.url().includes("5000")) console.log("API:", r.status(), r.url().slice(0, 110)); });
+await pg.evaluateOnNewDocument((pr, tok, usr) => {
+  localStorage.setItem("persist:root", pr);
+  localStorage.setItem("accessToken", tok);
+  localStorage.setItem("user", JSON.stringify(usr));
+}, persistRoot, token, JSON.stringify(user));
+await pg.goto("http://localhost:3000/vendor-dashboard/products/cmul4k4l70007o0rwh94cjo9s/edit", { waitUntil: "networkidle2", timeout: 90000 });
+await new Promise(r => setTimeout(r, 8000));
+console.log("url:", pg.url());
+console.log("persist:root after:", (await pg.evaluate(() => localStorage.getItem("persist:root")))?.slice(0, 200));
+console.log("body:", (await pg.evaluate(() => document.body.innerText)).slice(0, 300));
+await b.close();

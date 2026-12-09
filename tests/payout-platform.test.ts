@@ -386,7 +386,7 @@ test("cycle settings and auto-propose: one PENDING_APPROVAL system batch per (cy
   assert.equal(await off.svc.runAutoPropose(NOW), 0, "autoPropose is off by default");
 
   const on = world({ policy: { autoPropose: true } });
-  await on.svc.setCycleSetting("DAILY", { active: true, runTimeLocal: "09:00" }, ADMIN);
+  await on.svc.setCycleSetting("DAILY", { active: true, runTimeLocal: "09:00", reason: "Enable daily payouts for fast-moving vendors" }, ADMIN);
   await on.svc.setRule("V1", { cycle: "DAILY" }, ADMIN);
   assert.equal(await on.svc.runAutoPropose(NOW), 2, "WEEKLY for V3, DAILY for V1");
   const batches = on.db.tables.payoutBatch;
@@ -400,10 +400,15 @@ test("cycle settings and auto-propose: one PENDING_APPROVAL system batch per (cy
 
   const settings = await on.svc.getCycleSettings();
   assert.equal(settings.cycles.length, 6);
-  assert.deepEqual(settings.cycles.find((c: any) => c.cycle === "DAILY"), { cycle: "DAILY", active: true, runWeekday: null, runMonthDay: null, runTimeLocal: "09:00", cutoffTimeLocal: null, minThreshold: null, holdDays: null });
-  const monthly = await on.svc.setCycleSetting("MONTHLY", { active: true, runMonthDay: 10, minThreshold: 2000, holdDays: 3 }, ADMIN);
-  assert.deepEqual([monthly.active, monthly.runMonthDay, monthly.minThreshold, monthly.holdDays], [true, 10, "2000.00", 3]);
+  assert.deepEqual(settings.cycles.find((c: any) => c.cycle === "DAILY"), { cycle: "DAILY", active: true, runWeekday: null, runMonthDay: null, runTimeLocal: "09:00", cutoffTimeLocal: null, minThreshold: null, holdDays: null, lastChangeReason: "Enable daily payouts for fast-moving vendors" });
+  const monthly = await on.svc.setCycleSetting("MONTHLY", { active: true, runMonthDay: 10, minThreshold: 2000, holdDays: 3, reason: "Monthly cycle tuned after finance review meeting" }, ADMIN);
+  assert.deepEqual([monthly.active, monthly.runMonthDay, monthly.minThreshold, monthly.holdDays, monthly.lastChangeReason], [true, 10, "2000.00", 3, "Monthly cycle tuned after finance review meeting"]);
   await rejects(on.svc.setCycleSetting("HOURLY", {}, ADMIN), 400, "VALIDATION");
+  await rejects(on.svc.setCycleSetting("DAILY", { active: false }, ADMIN), 400, "VALIDATION");
+  await rejects(on.svc.setCycleSetting("DAILY", { active: false, reason: "too short" }, ADMIN), 400, "VALIDATION");
+  await rejects(on.svc.setPolicy({ holdAll: true }, ADMIN), 400, "VALIDATION");
+  const pol = await on.svc.setPolicy({ holdAll: true, reason: "Emergency hold while investigating payout discrepancy" }, ADMIN);
+  assert.equal(pol.holdAll, true);
 });
 
 test("payout accounts: PENDING_VERIFICATION → admin verify, one default, verified identity immutable, card refused", async () => {

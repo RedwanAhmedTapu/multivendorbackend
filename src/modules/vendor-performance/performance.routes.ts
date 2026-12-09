@@ -49,6 +49,8 @@ adminVendorPerformanceRouter.use(
 adminVendorPerformanceRouter.get("/", VendorPerformanceController.adminList);
 adminVendorPerformanceRouter.get("/distribution", VendorPerformanceController.distribution);
 adminVendorPerformanceRouter.post("/run", VendorPerformanceController.runSnapshot);
+adminVendorPerformanceRouter.post("/run-all", VendorPerformanceController.runAllSnapshots);
+adminVendorPerformanceRouter.get("/kyc-queue", VendorPerformanceController.kycQueue);
 adminVendorPerformanceRouter.get("/expiry-missing", VendorPerformanceController.expiryMissing);
 adminVendorPerformanceRouter.get("/vendors/:vendorId/history", VendorPerformanceController.vendorHistory);
 adminVendorPerformanceRouter.get("/vendors/:vendorId/catalog", VendorPerformanceController.vendorCatalog);
@@ -58,4 +60,5 @@ adminVendorPerformanceRouter.patch(
   VendorPerformanceController.setDocumentExpiry,
 );
 adminVendorPerformanceRouter.get("/config", VendorPerformanceController.getConfig);
+adminVendorPerformanceRouter.get("/config/history", VendorPerformanceController.getConfigHistory);
 adminVendorPerformanceRouter.post("/config", VendorPerformanceController.publishConfig);

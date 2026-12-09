@@ -27,6 +27,8 @@ const RELATIONS: Record<string, Record<string, Rel>> = {
   payoutBatch: { items: { model: "payoutBatchItem", fk: "batchId", many: true } },
   payoutBatchItem: { batch: { model: "payoutBatch", fk: "batchId", many: false }, vendor: { model: "vendor", fk: "vendorId", many: false } },
   vendorPayoutRule: { vendor: { model: "vendor", fk: "vendorId", many: false } },
+  ledgerEntry: { voucher: { model: "voucher", fk: "voucherId", many: false }, account: { model: "chartOfAccount", fk: "accountId", many: false } },
+  voucherDraftEntry: { voucher: { model: "voucher", fk: "voucherId", many: false } },
 };
 
 const UNIQUE: Record<string, string[][]> = {
@@ -43,6 +45,7 @@ const UNIQUE: Record<string, string[][]> = {
   payoutBatch: [["batchNumber"]],
   payoutBatchItem: [["batchId", "vendorId"]],
   platformSettings: [["key"]],
+  voucherSequence: [["voucherType", "yearMonth"]],
 };
 
 const PK: Record<string, string> = { vendorPayoutRule: "vendorId", platformSettings: "key" };

@@ -139,6 +139,41 @@ export const VendorPerformanceController = {
     }
   },
 
+  async getConfigHistory(_req: AuthRequest, res: Response) {
+    try {
+      const data = await vendorPerformanceAdminService.listConfigHistory();
+      return res.json({ success: true, ...data });
+    } catch (error: any) {
+      return fail(res, error, "Failed to load score config history");
+    }
+  },
+
+  /** POST /admin/vendor-performance/run-all — recalculates every vendor. */
+  async runAllSnapshots(_req: AuthRequest, res: Response) {
+    try {
+      const data = await vendorPerformanceAdminService.runAllSnapshots();
+      return res.json({ success: true, ...data });
+    } catch (error: any) {
+      return fail(res, error, "Failed to run vendor performance snapshots");
+    }
+  },
+
+  /** GET /admin/vendor-performance/kyc-queue */
+  async kycQueue(req: AuthRequest, res: Response) {
+    try {
+      const page = Number.parseInt(String(req.query.page ?? "1"), 10);
+      const limit = Number.parseInt(String(req.query.limit ?? "20"), 10);
+      const data = await vendorPerformanceAdminService.listKycQueue({
+        page: Number.isFinite(page) ? page : 1,
+        limit: Number.isFinite(limit) ? limit : 20,
+        state: typeof req.query.state === "string" ? req.query.state : undefined,
+      });
+      return res.json({ success: true, ...data });
+    } catch (error: any) {
+      return fail(res, error, "Failed to load the KYC queue");
+    }
+  },
+
   async vendorHistory(req: AuthRequest, res: Response) {
     try {
       const { vendorId } = req.params;

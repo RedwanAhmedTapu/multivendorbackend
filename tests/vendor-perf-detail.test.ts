@@ -214,53 +214,81 @@ test("kyc detail returns documents, notices and a 404 for unknown vendors", asyn
 function listFakeDb() {
   const latest = new Date("2026-11-14");
   const previous = new Date("2026-11-13");
-  const calls = { orderBy: null as unknown };
+  // Two vendors: v1 has a previous day (trend), v2 does not.
+  const pairs = [
+    { vendorId: "v1", day: latest },
+    { vendorId: "v1", day: previous },
+    { vendorId: "v2", day: latest },
+  ];
 
   const db: any = {
     vendorPerformanceSnapshot: {
       findMany: async (args: any) => {
-        if (args.distinct) return [{ day: latest }, { day: previous }];
-        if (args.where?.day === previous) return [{ vendorId: "v1", overallScore: 70, grade: "B" }];
-        if (args.select?.overallScore) {
+        // latestDaysByVendor: every (vendorId, day) pair, newest first per vendor
+        if (args.orderBy && args.select?.vendorId && args.select?.day) return pairs;
+        // listAdmin latest rows: OR of per-vendor {vendorId, day} + vendor include
+        if (args.include?.vendor) {
+          return [
+            {
+              vendorId: "v1",
+              day: latest,
+              vendor: { id: "v1", storeName: "Store" },
+              overallScore: 80,
+              grade: "B",
+              coveragePct: 100,
+            },
+            {
+              vendorId: "v2",
+              day: latest,
+              vendor: { id: "v2", storeName: "Shop" },
+              overallScore: 60,
+              grade: "C",
+              coveragePct: 100,
+            },
+          ];
+        }
+        // previous-day join: OR of {vendorId, day} with score select (no coveragePct)
+        if (args.select?.overallScore && args.select?.grade && !args.select?.coveragePct) {
+          return [{ vendorId: "v1", day: previous, overallScore: 70, grade: "B" }];
+        }
+        // getDistribution rows
+        if (args.select?.coveragePct) {
           return [
             { coveragePct: 100, groupScores: { order: 90 }, overallScore: 80, grade: "B" },
             { coveragePct: 40, groupScores: { order: 60 }, overallScore: null, grade: "NOT_ENOUGH_DATA" },
             { coveragePct: null, groupScores: null, overallScore: null, grade: "AT_RISK" },
           ];
         }
-        calls.orderBy = args.orderBy;
-        return [
-          {
-            vendorId: "v1",
-            day: latest,
-            vendor: { id: "v1", storeName: "Store" },
-            overallScore: 80,
-            grade: "B",
-            coveragePct: 100,
-          },
-        ];
+        return [];
       },
-      count: async () => 1,
+      count: async () => 2,
       groupBy: async () => [
         { grade: "B", _count: { _all: 2 } },
         { grade: "AT_RISK", _count: { _all: 1 } },
       ],
       findFirst: async () => ({ day: latest }),
     },
-    __calls: calls,
+    __calls: {},
   };
   return db;
 }
 
-test("list adds the previous-day trend and honours the sort whitelist", async () => {
+test("list uses each vendor's latest snapshot and joins the previous day", async () => {
   const db = listFakeDb();
   const service = createVendorPerformanceReadService({ db });
-  const page = await service.listAdmin({ page: 1, limit: 20, sort: "score_desc" });
+  const page = await service.listAdmin({ page: 1, limit: 20 });
 
   assert.equal(page.day instanceof Date, true);
   assert.equal(page.previousDay instanceof Date, true);
-  assert.deepEqual(page.items[0].previous, { day: page.previousDay, overallScore: 70, grade: "B" });
-  assert.deepEqual(db.__calls.orderBy, { overallScore: { sort: "desc", nulls: "last" } });
+  // Both vendors appear even though only v1 has a previous day.
+  assert.equal(page.items.length, 2);
+  const v1 = page.items.find((item: any) => item.vendorId === "v1");
+  assert.deepEqual(v1.previous, { day: page.previousDay, overallScore: 70, grade: "B" });
+  const v2 = page.items.find((item: any) => item.vendorId === "v2");
+  assert.equal(v2.previous, null);
+  // score_desc ordering is applied in memory (nulls last).
+  const desc = await service.listAdmin({ page: 1, limit: 20, sort: "score_desc" });
+  assert.equal(desc.items[0].vendorId, "v1");
 });
 
 test("distribution reports average score and attention count", async () => {
@@ -272,6 +300,7 @@ test("distribution reports average score and attention count", async () => {
   assert.equal(distribution.averageScore, 80);
   assert.equal(distribution.scoredVendors, 1);
   assert.equal(distribution.needsAttention, 2); // NOT_ENOUGH_DATA + AT_RISK
-  assert.equal(distribution.grades[0].count, 2);
+  assert.equal(distribution.grades.length, 3); // one row per grade
+  assert.ok(distribution.grades.every((entry: any) => entry.count === 1));
   assert.equal(distribution.coverage.unknown, 1);
 });

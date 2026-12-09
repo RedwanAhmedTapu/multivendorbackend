@@ -129,7 +129,8 @@ export class AccountingController {
 
       const accounts = await accountingService.getChartOfAccounts(
         entityType as string,
-        entityId as string
+        entityId as string,
+        req.query.includeInactive === 'true' || req.query.includeInactive === '1'
       );
 
       res.json({

@@ -1,0 +1,24 @@
+import "dotenv/config";
+import jwt from "jsonwebtoken";
+import { PrismaClient } from "@prisma/client";
+import puppeteer from "puppeteer-core";
+const prisma = new PrismaClient();
+const customer = await prisma.user.findFirst({ where: { role: "CUSTOMER", isActive: true }, select: { id: true, name: true, email: true, phone: true } });
+const token = jwt.sign({ id: customer!.id, role: "CUSTOMER" }, process.env.ACCESS_TOKEN_SECRET!, { expiresIn: "2h" });
+await prisma.$disconnect();
+const authState = { user: { id: customer!.id, rawId: customer!.id, name: customer!.name, email: customer!.email, phone: customer!.phone, role: "CUSTOMER", isActive: true, employeeId: null }, accessToken: token };
+const stored = JSON.stringify({ auth: JSON.stringify(authState), _persist: JSON.stringify({ version: -1, rehydrated: false }) });
+const b = await puppeteer.launch({ executablePath: "C:/Program Files/Google/Chrome/Application/chrome.exe", headless: true });
+const pg = await b.newPage();
+await pg.evaluateOnNewDocument((s) => { window.localStorage.setItem("persist:root", s); }, stored);
+await pg.goto("http://localhost:3000/user-dashboard", { waitUntil: "networkidle2", timeout: 90000 });
+await new Promise(r => setTimeout(r, 4000));
+console.log("url:", pg.url());
+const m = await pg.evaluate(() => {
+  const aside = document.querySelector("aside"); const main = document.querySelector("main");
+  if (!aside || !main) return { err: "missing" };
+  const a = aside.getBoundingClientRect(); const c = main.getBoundingClientRect();
+  return { asideX: a.x, asideW: a.width, mainX: c.x, gap: +(c.x - a.right).toFixed(1), vw: innerWidth };
+});
+console.log(JSON.stringify(m));
+await b.close();

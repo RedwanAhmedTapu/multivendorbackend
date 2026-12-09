@@ -96,6 +96,9 @@ import {
 import BrandRoutes from './routes/brand.routes.ts';
 import vendorProductFieldRuleRoutes from './routes/vendorProductFieldRule.routes.ts'; 
 import { setupChatModule } from "./modules/chat/chat.module.ts";
+import { createTryOnRouter } from "./routes/try-on.routes.ts";
+import { createTryOnAdminRouter } from "./modules/try-on/admin.routes.ts";
+import { startTryOnJobs } from "./modules/try-on/jobs.ts";
 import { setupAgentChatSocket } from "./modules/agent/chat/agent-chat.socket.ts";
 import { createAnalyticsRouter } from "./modules/analytics/analytics.routes.ts";
 import { analyticsRetentionJob } from "./modules/analytics/analytics.retention.ts";
@@ -276,6 +279,11 @@ setupAgentChatSocket(server);
 // Business Advisor: event ingestion + private analytics (see modules/analytics).
 app.use("/api/analytics", createAnalyticsRouter());
 
+// Virtual Try-On (phase b): eligibility config, photos, reservations.
+const tryOn = createTryOnRouter();
+app.use("/api/try-on", tryOn.router);
+app.use("/api/try-on/admin", createTryOnAdminRouter());
+
 app.get("/", (_req, res) => res.send("E-commerce API running 🚀"));
 
 await initRedis();
@@ -296,6 +304,15 @@ await startJobRunner((runner) => {
   // Courier Hub: scheduled location sync is retired — sync is admin-initiated
   // so the SANDBOX/PRODUCTION environment always comes from the UI switch.
   for (const job of courierSyncJobs()) runner.register(job);
+});
+
+// Virtual Try-On jobs run under their OWN flag (TRY_ON_JOBS_ENABLED), never
+// JOBS_ENABLED — enabling try-on must not start payout/commission/courier jobs.
+await startTryOnJobs({
+  db: prisma as any,
+  settings: tryOn.services.settings,
+  credits: tryOn.services.credits,
+  photos: tryOn.services.photos,
 });
 
 // 1C-11: central error handler must be mounted AFTER all routes — Express'

@@ -197,14 +197,25 @@ export function createPayoutService(deps: { db?: PayoutDb; txDb?: PayoutDb; post
     return parsePayoutPolicy(row?.value);
   }
 
+  /** Mandatory audit reason for any payout schedule/policy change (>=30 chars, trimmed). */
+  const PAYOUT_REASON_MIN = 30;
+  function requireReason(input: any): string {
+    const reason = String(input?.reason ?? "").trim();
+    if (reason.length < PAYOUT_REASON_MIN) {
+      throw new PayoutError(`A reason is required for payout setting changes (minimum ${PAYOUT_REASON_MIN} characters)`, 400, "VALIDATION");
+    }
+    return reason;
+  }
+
   async function setPolicy(input: unknown, actor: Actor) {
+    const reason = requireReason(input);
     const v = validatePayoutPolicy(input);
     if (!v.ok) throw new PayoutError(v.message, 400, "VALIDATION");
     const before = await getPolicy();
     await txDb.$transaction(async (tx: PayoutDb) => {
       const value = JSON.stringify(v.value);
       await tx.platformSettings.upsert({ where: { key: PAYOUT_SETTING_KEY }, update: { value }, create: { key: PAYOUT_SETTING_KEY, value, note: "Vendor payout policy" } });
-      await audit(tx, "PayoutPolicy", PAYOUT_SETTING_KEY, "POLICY_UPDATED", before, v.value, actor);
+      await audit(tx, "PayoutPolicy", PAYOUT_SETTING_KEY, "POLICY_UPDATED", before, { ...v.value, changeReason: reason }, actor);
     });
     return v.value;
   }
@@ -232,6 +243,7 @@ export function createPayoutService(deps: { db?: PayoutDb; txDb?: PayoutDb; post
       cutoffTimeLocal: null as string | null,
       minThreshold: null as string | null,
       holdDays: null as number | null,
+      lastChangeReason: null as string | null,
     };
   }
 
@@ -253,6 +265,7 @@ export function createPayoutService(deps: { db?: PayoutDb; txDb?: PayoutDb; post
           cutoffTimeLocal: row.cutoffTimeLocal ?? null,
           minThreshold: row.minThreshold === null || row.minThreshold === undefined ? null : dec(row.minThreshold).toFixed(2),
           holdDays: row.holdDays ?? null,
+          lastChangeReason: row.lastChangeReason ?? null,
         };
       }),
     };
@@ -262,6 +275,7 @@ export function createPayoutService(deps: { db?: PayoutDb; txDb?: PayoutDb; post
     const cycle = String(cycleRaw ?? "").toUpperCase() as PayoutCycleKind;
     if (!PAYOUT_CYCLES.includes(cycle)) throw new PayoutError("Unknown payout cycle", 400, "VALIDATION");
     const i = input ?? {};
+    const reason = requireReason(i);
     const intOrNull = (v: unknown, lo: number, hi: number, field: string) => {
       if (v === null || v === undefined || v === "") return null;
       const n = Number(v);
@@ -289,6 +303,7 @@ export function createPayoutService(deps: { db?: PayoutDb; txDb?: PayoutDb; post
       holdDays: intOrNull(i.holdDays, 0, 365, "Hold days"),
       active: typeof i.active === "boolean" ? i.active : true,
       updatedById: actor.userId,
+      lastChangeReason: reason,
     };
     return txDb.$transaction(async (tx: PayoutDb) => {
       const before = await tx.payoutCycleSetting.findUnique({ where: { cycle } });

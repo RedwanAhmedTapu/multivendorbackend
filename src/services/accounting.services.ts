@@ -390,15 +390,46 @@ export class AccountingService {
     id: string,
     data: { name?: string; group?: AccountGroup; description?: string | null; isActive?: boolean },
     userId: string,
+    db: any = prisma,
   ) {
-    const existing = await prisma.chartOfAccount.findUnique({ where: { id } });
+    const existing = await db.chartOfAccount.findUnique({ where: { id } });
     if (!existing) throw new Error("Account not found");
-    if (existing.isSystem) throw new Error("System accounts cannot be modified");
-    if (!existing.canDelete) throw new Error("This account cannot be modified");
+
+    // A status-only change (isActive toggle) is allowed even on protected
+    // accounts: it never modifies identity, code, hierarchy or history — it
+    // only controls whether the account may be used in NEW transactions.
+    // Content edits (name/group/description) remain forbidden on system
+    // accounts and on accounts flagged canDelete=false.
+    const statusOnly =
+      data.isActive !== undefined &&
+      data.name === undefined &&
+      data.group === undefined &&
+      data.description === undefined;
+    if (!statusOnly) {
+      if (existing.isSystem) throw new Error("System accounts cannot be modified");
+      if (!existing.canDelete) throw new Error("This account cannot be modified");
+    }
+
+    // Content edits (name/group/description) are blocked when the account is
+    // referenced by a LOCKED voucher — locked vouchers are immutable audit
+    // records, so renaming the account would falsify historical statements.
+    // Status-only changes (isActive) remain allowed: deactivating an account
+    // never alters posted history, it only stops NEW transactions.
+    const touchesContent =
+      data.name !== undefined || data.group !== undefined || data.description !== undefined;
+    if (touchesContent && db.ledgerEntry?.findFirst) {
+      const lockedRef = await db.ledgerEntry.findFirst({
+        where: { accountId: id, voucher: { isLocked: true } },
+        select: { id: true },
+      });
+      if (lockedRef) {
+        throw new Error("Account is referenced by locked vouchers and cannot be edited");
+      }
+    }
 
     await this.validateEntityAccess(existing.entityType, existing.entityId, userId);
 
-    const updated = await prisma.chartOfAccount.update({
+    const updated = await db.chartOfAccount.update({
       where: { id },
       data: {
         name: data.name,
@@ -448,10 +479,40 @@ export class AccountingService {
     return { success: true, message: "Account deleted successfully" };
   }
 
-  async getChartOfAccounts(entityType: EntityType, entityId?: string) {
-    return prisma.chartOfAccount.findMany({
-      where: { entityType, entityId: entityId || null, isActive: true },
+  async getChartOfAccounts(entityType: EntityType, entityId?: string, includeInactive = false) {
+    const accounts = await prisma.chartOfAccount.findMany({
+      where: { entityType, entityId: entityId || null, ...(includeInactive ? {} : { isActive: true }) },
       orderBy: [{ code: "asc" }],
+    });
+    if (accounts.length === 0) return accounts;
+
+    // Closing balance per account = net of ALL its ledger postings, signed by
+    // account nature (same convention as the trial balance): DEBIT accounts
+    // show debit−credit, CREDIT accounts show credit−debit. The net equals the
+    // balance after the latest transaction — LedgerEntry stores no running
+    // balance, so this aggregate IS the closing balance.
+    const sums = await prisma.ledgerEntry.groupBy({
+      by: ["accountId"],
+      where: { accountId: { in: accounts.map((a) => a.id) } },
+      _sum: { debitAmount: true, creditAmount: true },
+    });
+    const byAccount = new Map(sums.map((s) => [s.accountId, s._sum]));
+
+    // Flag accounts referenced by at least one LOCKED voucher so the UI can
+    // explain why content edits are blocked (locked vouchers are immutable).
+    const lockedRefs = await prisma.ledgerEntry.findMany({
+      where: { accountId: { in: accounts.map((a) => a.id) }, voucher: { isLocked: true } },
+      select: { accountId: true },
+      distinct: ["accountId"],
+    });
+    const lockedSet = new Set(lockedRefs.map((r) => r.accountId));
+
+    return accounts.map((a) => {
+      const s = byAccount.get(a.id);
+      const debit = new Decimal(s?.debitAmount ?? 0);
+      const credit = new Decimal(s?.creditAmount ?? 0);
+      const balance = a.nature === "DEBIT" ? debit.minus(credit) : credit.minus(debit);
+      return { ...a, balance: balance.toString(), hasLockedVoucher: lockedSet.has(a.id) };
     });
   }
 
@@ -533,6 +594,28 @@ export class AccountingService {
       const cred = d(e.creditAmount);
       if (deb.isZero() && cred.isZero()) throw new Error("Each entry must have debit or credit");
       if (!deb.isZero() && !cred.isZero()) throw new Error("Entry cannot have both debit and credit");
+    }
+
+    // Manual vouchers must only use real, active accounts of the SAME entity
+    // book. Auto-generated vouchers (isAuto) resolve their accounts internally
+    // and reversal mirrors must always post — both are exempt.
+    if (data.isAuto !== true && !data.reversalOfId) {
+      const accountIds = [...new Set(data.entries.map((e) => e.accountId))];
+      const accounts: any[] = await client.chartOfAccount.findMany({
+        where: { id: { in: accountIds } },
+        select: { id: true, code: true, name: true, entityType: true, entityId: true, isActive: true },
+      });
+      const byId = new Map<string, any>(accounts.map((a: any) => [a.id, a]));
+      for (const e of data.entries) {
+        const acc: any = byId.get(e.accountId);
+        if (!acc) throw new Error(`Account not found: ${e.accountId}`);
+        if (acc.entityType !== data.entityType || (acc.entityId || null) !== (data.entityId || null)) {
+          throw new Error(`Account [${acc.code}] ${acc.name} does not belong to this entity's books`);
+        }
+        if (!acc.isActive) {
+          throw new Error(`Account [${acc.code}] ${acc.name} is inactive and cannot be used in new vouchers`);
+        }
+      }
     }
 
     // Closed-period guard (manual vouchers only — isAuto system vouchers are
@@ -746,6 +829,23 @@ private async postVoucherTx(tx: any, voucher: any, draftEntries: any[], receivab
     data: { status: "POSTED", postingDate: new Date(), postedBy: userId, updatedBy: userId },
   });
   if (claim.count === 0) throw new Error("Only DRAFT vouchers can be posted");
+
+  // An account deactivated between draft creation and posting must not receive
+  // new ledger entries. Reversal mirrors and auto vouchers are exempt — they
+  // must always be able to post to restore history.
+  if (!voucher.isAuto && !voucher.reversalOfId && tx.chartOfAccount?.findMany) {
+    const entryAccountIds = [...new Set(draftEntries.map((e: any) => e.accountId))];
+    const postingAccounts = await tx.chartOfAccount.findMany({
+      where: { id: { in: entryAccountIds } },
+      select: { id: true, code: true, name: true, isActive: true },
+    });
+    const inactive = postingAccounts.filter((a: any) => !a.isActive);
+    if (inactive.length) {
+      throw new Error(
+        `Cannot post voucher: inactive account(s): ${inactive.map((a: any) => `[${a.code}] ${a.name}`).join(", ")}`,
+      );
+    }
+  }
 
   for (const entry of draftEntries) {
     await tx.ledgerEntry.create({
@@ -4001,6 +4101,194 @@ private async createStockTransferVoucher(data: {
       totalAssets: totalAssets.toString(),
       totalLiabilitiesAndEquity: totalLiabilities.plus(totalEquity).plus(retainedEarnings).toString(),
       asOf: asOf || new Date(),
+    };
+  }
+
+  /**
+   * Admin accounting overview — consolidated ADMIN-book dashboard metrics.
+   *
+   * Conventions (shared with getProfitAndLoss / getBalanceSheet):
+   *  - Ledger figures use entryDate within [startDate, endDate], account
+   *    nature-aware balances, and only isActive accounts.
+   *  - "Commission" = income-class ledger accounts whose name contains
+   *    "commission" (Platform Commission Income). CommissionRecord is NOT
+   *    used — it has no writer in the codebase.
+   *  - "AIT" = accounts matching /advance income tax|\bait\b/i; none are
+   *    seeded today so the figure is honestly 0 until such accounts exist.
+   *  - Vendor payable/payout figures come from operational tables
+   *    (VendorPayable, PayoutBatchItem), not the ledger.
+   */
+  async getAdminOverview(startDate?: Date, endDate?: Date) {
+    const start = startDate ?? new Date("1970-01-01");
+    const end = endDate ?? new Date();
+
+    const [pl, bs, ledgerLines, payableAgg, payableCount, paidAgg, pendingAgg, payoutMonthlyRows, recentVouchers, recentEntries, recentPayouts] =
+      await Promise.all([
+        this.getProfitAndLoss("ADMIN", undefined, startDate, endDate),
+        this.getBalanceSheet("ADMIN"),
+        prisma.ledgerEntry.findMany({
+          where: { entityType: "ADMIN", entryDate: { gte: start, lte: end } },
+          select: {
+            entryDate: true,
+            debitAmount: true,
+            creditAmount: true,
+            account: { select: { name: true, accountClass: true, nature: true } },
+          },
+        }),
+        prisma.vendorPayable.aggregate({ _sum: { balance: true } }),
+        prisma.vendorPayable.count({ where: { balance: { gt: 0 } } }),
+        prisma.payoutBatchItem.aggregate({
+          _sum: { amount: true },
+          _count: { _all: true },
+          where: { status: "PAID", paidAt: { gte: start, lte: end } },
+        }),
+        prisma.payoutBatchItem.aggregate({
+          _sum: { amount: true },
+          _count: { _all: true },
+          where: { status: { in: ["PENDING", "APPROVED", "HELD"] } },
+        }),
+        prisma.payoutBatchItem.findMany({
+          where: { status: "PAID", paidAt: { gte: start, lte: end } },
+          select: { paidAt: true, amount: true },
+        }),
+        prisma.voucher.findMany({
+          where: { entityType: "ADMIN", status: "POSTED" },
+          orderBy: [{ voucherDate: "desc" }, { createdAt: "desc" }],
+          take: 8,
+          select: {
+            id: true, voucherNumber: true, voucherDate: true, voucherType: true,
+            status: true, narration: true, totalDebit: true, totalCredit: true,
+          },
+        }),
+        prisma.ledgerEntry.findMany({
+          where: { entityType: "ADMIN" },
+          orderBy: [{ entryDate: "desc" }, { createdAt: "desc" }],
+          take: 8,
+          select: {
+            id: true, entryDate: true, description: true, debitAmount: true, creditAmount: true,
+            account: { select: { code: true, name: true } },
+            voucher: { select: { voucherNumber: true } },
+          },
+        }),
+        prisma.payoutBatchItem.findMany({
+          orderBy: [{ createdAt: "desc" }],
+          take: 8,
+          select: {
+            id: true, amount: true, status: true, paidAt: true, createdAt: true,
+            vendor: { select: { storeName: true } },
+            batch: { select: { batchNumber: true } },
+          },
+        }),
+      ]);
+
+    const profitLoss = pl;
+
+    // Monthly buckets + commission/AIT aggregation over the range's entries.
+    const months = new Map<string, { revenue: Decimal; expenses: Decimal; commission: Decimal; ait: Decimal }>();
+    let grossCommission = new Decimal(0);
+    let totalAIT = new Decimal(0);
+
+    const monthKey = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+    const bucket = (d: Date) => {
+      const k = monthKey(d);
+      if (!months.has(k)) months.set(k, { revenue: new Decimal(0), expenses: new Decimal(0), commission: new Decimal(0), ait: new Decimal(0) });
+      return months.get(k)!;
+    };
+
+    for (const e of ledgerLines) {
+      const b = bucket(e.entryDate);
+      const dr = new Decimal(e.debitAmount);
+      const cr = new Decimal(e.creditAmount);
+      const cls = e.account.accountClass;
+      const name = e.account.name.toLowerCase();
+      const isCommission = cls === "INCOME" && name.includes("commission");
+      const isAIT = /advance income tax|\bait\b/i.test(e.account.name);
+
+      // Same signed-balance convention as getProfitAndLoss.
+      const incomeContrib = e.account.nature === "CREDIT" ? cr.minus(dr) : dr.minus(cr);
+      const expenseContrib = e.account.nature === "DEBIT" ? dr.minus(cr) : cr.minus(dr);
+
+      if (cls === "INCOME") b.revenue = b.revenue.plus(incomeContrib);
+      if (cls === "EXPENSE") b.expenses = b.expenses.plus(expenseContrib);
+      if (isCommission) {
+        const v = cls === "INCOME" ? incomeContrib : expenseContrib;
+        b.commission = b.commission.plus(v);
+        grossCommission = grossCommission.plus(v);
+      }
+      if (isAIT) {
+        // AIT deducted is a deduction — debit-normal balance.
+        const v = e.account.nature === "DEBIT" ? dr.minus(cr) : cr.minus(dr);
+        b.ait = b.ait.plus(v);
+        totalAIT = totalAIT.plus(v);
+      }
+    }
+
+    const payoutMonthMap = new Map<string, Decimal>();
+    for (const p of payoutMonthlyRows) {
+      if (!p.paidAt) continue;
+      const k = monthKey(p.paidAt);
+      payoutMonthMap.set(k, (payoutMonthMap.get(k) ?? new Decimal(0)).plus(p.amount));
+    }
+
+    const monthly = Array.from(months.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([month, v]) => ({
+        month,
+        revenue: v.revenue.toString(),
+        expenses: v.expenses.toString(),
+        commission: v.commission.toString(),
+        ait: v.ait.toString(),
+        payoutPaid: (payoutMonthMap.get(month) ?? new Decimal(0)).toString(),
+      }));
+
+    const totalRevenue = new Decimal(profitLoss.income.total);
+    const totalExpenses = new Decimal(profitLoss.expenses.total);
+    const netProfit = totalRevenue.minus(totalExpenses);
+    const netCommission = grossCommission.minus(totalAIT);
+
+    const assets = new Decimal(bs.totalAssets);
+    const liabilities = new Decimal(bs.liabilities.total);
+    const equityWithRE = new Decimal(bs.equity.totalWithRetainedEarnings);
+    const liabilitiesAndEquity = new Decimal(bs.totalLiabilitiesAndEquity);
+
+    return {
+      period: { startDate: start, endDate: end },
+      kpis: {
+        totalRevenue: totalRevenue.toString(),
+        totalExpenses: totalExpenses.toString(),
+        netProfit: netProfit.toString(),
+        totalVendorPayable: (payableAgg._sum.balance ?? new Decimal(0)).toString(),
+        totalCommission: grossCommission.toString(),
+        totalAITDeducted: totalAIT.toString(),
+      },
+      commission: {
+        grossCommission: grossCommission.toString(),
+        aitDeducted: totalAIT.toString(),
+        netCommission: netCommission.toString(),
+      },
+      payouts: {
+        paidAmount: (paidAgg._sum.amount ?? new Decimal(0)).toString(),
+        paidCount: paidAgg._count._all,
+        pendingAmount: (pendingAgg._sum.amount ?? new Decimal(0)).toString(),
+        pendingCount: pendingAgg._count._all,
+      },
+      monthly,
+      position: {
+        totalAssets: assets.toString(),
+        totalLiabilities: liabilities.toString(),
+        totalEquity: equityWithRE.toString(),
+        totalLiabilitiesAndEquity: liabilitiesAndEquity.toString(),
+        isBalanced: assets.minus(liabilitiesAndEquity).abs().lessThan("0.01"),
+      },
+      vendorPayables: {
+        totalBalance: (payableAgg._sum.balance ?? new Decimal(0)).toString(),
+        vendorCount: payableCount,
+      },
+      recent: {
+        vouchers: recentVouchers,
+        ledgerEntries: recentEntries,
+        payouts: recentPayouts,
+      },
     };
   }
 

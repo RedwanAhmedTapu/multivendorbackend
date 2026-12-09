@@ -17,9 +17,11 @@ router.get('/templates', ctrl.listTemplates.bind(ctrl));
 
 // ─────────────────────────────────────────────
 // VENDOR-AUTHENTICATED
-// All routes below require: authenticate, requireVendor
-// Uncomment the middleware imports above and apply:
-  router.use(authenticateUser, authorizeRoles('VENDOR'));
+// All routes below require: authenticateUser + role VENDOR.
+// Decoration-level methods additionally scope every query by
+// req.user.vendorId; component-level routes assert decoration/component
+// ownership in the controller (IDOR guard).
+router.use(authenticateUser, authorizeRoles('VENDOR'));
 // ─────────────────────────────────────────────
 
 // ── Decoration management ──────────────────

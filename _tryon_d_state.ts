@@ -1,0 +1,13 @@
+import { PrismaClient } from "@prisma/client";
+const p = new PrismaClient();
+const provs = await p.tryOnProvider.findMany({ select: { id: true, key: true, name: true, kind: true, isActive: true, mockConfig: true } });
+console.log("PROVIDERS:", JSON.stringify(provs));
+const cats = await p.categoryTryOnConfig.findMany();
+console.log("CATCFG:", JSON.stringify(cats));
+const assets = await p.productTryOnAsset.findMany({ select: { id: true, productId: true, status: true, assetType: true } });
+console.log("ASSETS:", JSON.stringify(assets));
+const feat = await p.subscriptionFeature.findUnique({ where: { key: "virtual_try_on" }, select: { id: true, key: true, enforced: true, limitDefs: true } });
+console.log("FEATURE:", JSON.stringify(feat));
+const pkgFeat = await p.subscriptionPackageFeature.findMany({ where: { packageId: "cmwazhcq4002akg1rkwfksrdo" }, select: { featureId: true, enabled: true, config: true } });
+console.log("PKGFEATURES:", JSON.stringify(pkgFeat));
+await p.$disconnect();

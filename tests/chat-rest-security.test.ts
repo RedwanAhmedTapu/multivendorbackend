@@ -97,6 +97,10 @@ before(async () => {
   set(prisma.vendor, "findUnique", async ({ where }: Row) => (where.id === V1 ? { id: V1, storeName: "Store One", email: null, avatar: "https://cdn/v1.png" } : where.id === V2 ? { id: V2, storeName: "Store Two", email: null, avatar: null } : null));
   set(prisma.employee, "findFirst", async ({ where }: Row) => Object.values(EMPLOYEES).find((e) => e.userId === where.userId && e.isActive) ?? null);
   set(prisma.employee, "findUnique", async ({ where }: Row) => EMPLOYEES[where.id] ?? null);
+  set(prisma.employee, "findMany", async () =>
+    Object.values(EMPLOYEES)
+      .filter((e) => e.isActive && !e.vendorId)
+      .map((e) => ({ id: e.id, permissions: e.permissions, user: { role: USERS[e.userId]?.role ?? null } })));
   set(prisma.employee, "create", async () => assert.fail("no employee provisioning"));
   set(prisma.product, "findUnique", async ({ where }: Row) => (where.id === P_V1 ? { vendorId: V1, deletedAt: null } : where.id === P_V2 ? { vendorId: V2, deletedAt: null } : null));
   set(prisma.conversation, "findUnique", async ({ where }: Row) => (where.id ? db.conversations[where.id] ?? null : null));
@@ -319,4 +323,20 @@ test("find-or-create: support chats only with an active admin-side employee, by 
   assert.equal((await fc("U_CUST", { type: "VENDOR_SUPPORT", otherParticipant: staff(E_AGENT) })).status, 403, "customers open USER_SUPPORT");
   assert.equal((await fc("U_VEND", { type: "USER_SUPPORT", otherParticipant: staff(E_AGENT) })).status, 403);
   assert.equal((await fc("U_CUST", { type: "USER_SUPPORT", otherParticipant: { id: V1, type: "VENDOR", displayName: "x" } })).status, 403);
+});
+
+test("find-or-create: the support-inbox sentinel resolves to an admin-side employee for the matching requester", async () => {
+  const fc = (who: string, body: Row) => call(who, "POST", "/conversations/find-or-create", body);
+  const inbox = { id: "csupportinbox0000000000001", type: "ADMIN", displayName: "spoofed name" };
+  const cust = await fc("U_CUST", { type: "USER_SUPPORT", otherParticipant: inbox });
+  assert.equal(cust.status, 200, JSON.stringify(cust.body));
+  const conv = db.created.find((c: Row) => c.type === "USER_SUPPORT")!;
+  const support = conv.participants.find((p: Row) => p.participantType === "EMPLOYEE")!;
+  assert.equal(support.employeeId, "cemployeeadmin0000000000001", "admin's employee row is picked over plain staff");
+  assert.equal(support.displayName, "FinixMart Support", "display name comes from the server, not the request");
+  const vend = await fc("U_VEND", { type: "VENDOR_SUPPORT", otherParticipant: inbox });
+  assert.equal(vend.status, 200, JSON.stringify(vend.body));
+  assert.equal((await fc("U_CUST", { type: "VENDOR_SUPPORT", otherParticipant: inbox })).status, 403);
+  assert.equal((await fc("U_VEND", { type: "USER_SUPPORT", otherParticipant: inbox })).status, 403);
+  assert.equal((await fc("U_CUST", { type: "USER_SUPPORT", otherParticipant: { ...inbox, type: "CUSTOMER" } })).status, 403);
 });

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { AccountingController } from '../controllers/accounting.controller.ts';
+import { AccountingService } from '../services/accounting.services.ts';
 import { prisma } from '../config/prisma.ts';
 import { authenticateUser, authorizeRoles } from '../middlewares/auth.middleware.ts';
 import { blockVendorEmployees } from '../middlewares/permission.middleware.ts';
@@ -8,6 +9,7 @@ import { Decimal } from '@prisma/client/runtime/library';
 
 const router = Router();
 const controller = new AccountingController();
+const accountingService = new AccountingService();
 
 // Unified plan gate: a vendor (or vendor staff, who inherit their employer's
 // plan) needs the 'accounting' feature on the current subscription; admin-side
@@ -979,6 +981,30 @@ router.get(
         success: false,
         message: error.message,
       });
+    }
+  }
+);
+
+// Admin overview dashboard — consolidated ADMIN-book metrics (KPIs, monthly
+// trends, commission/AIT, payout paid-vs-pending, position, recent activity).
+// Read-only; all entity scoping is implicit (ADMIN books only, adminOnly gate).
+router.get(
+  '/admin/overview',
+  authenticateUser,
+  accountingGate,
+  adminOnly,
+  async (req: any, res: any) => {
+    try {
+      const { startDate, endDate } = req.query;
+      const start = startDate ? new Date(startDate as string) : undefined;
+      const end = endDate ? new Date(endDate as string) : undefined;
+      if ((start && isNaN(start.getTime())) || (end && isNaN(end.getTime()))) {
+        return res.status(400).json({ success: false, message: 'Invalid date range' });
+      }
+      const data = await accountingService.getAdminOverview(start, end);
+      res.json({ success: true, data });
+    } catch (error: any) {
+      res.status(400).json({ success: false, message: error.message });
     }
   }
 );

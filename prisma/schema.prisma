@@ -78,6 +78,9 @@ model User {
   authSessions             AuthSession[]
   wishlists                wishlists?
   promotionRedemptions     PromotionRedemption[]
+  tryOnPhotos              UserTryOnPhoto[]
+  tryOnReservations        TryOnReservation[]
+  tryOnLedgerEntries       TryOnCreditLedger[]
 
   emailSmsRecipients EmailSmsCampaignRecipient[]
 
@@ -504,6 +507,8 @@ model Vendor {
   adCampaigns              AdCampaign[]
   adClicks                 AdClick[]
   orderItemDiscounts       OrderItemDiscount[]
+  tryOnReservations        TryOnReservation[]
+  tryOnLedgerEntries       TryOnCreditLedger[]
 
   @@map("vendors")
 }
@@ -2782,6 +2787,7 @@ model Category {
   agentOverrides              AgentCommissionOverride[]     @relation("CategoryAgentOverrides")
   marketingCampaignCategories MarketingCampaignCategory[]
   flashSaleSlots              FlashSaleSlot[]
+  tryOnConfig                 CategoryTryOnConfig?
 
   @@map("categories")
 }
@@ -2893,6 +2899,8 @@ model Product {
   adCampaignProducts    AdCampaignProduct[]
   adClicks              AdClick[]
   adDailyStats          AdDailyStat[]
+  tryOnAssets           ProductTryOnAsset[]
+  tryOnReservations     TryOnReservation[]
 
   @@index([brandId])
   @@index([isDeleted, scheduledPurgeAt])
@@ -9132,6 +9140,8 @@ model PayoutCycleSetting {
   minThreshold    Decimal?    @db.Decimal(18, 2)
   holdDays        Int?
   active          Boolean     @default(true)
+  /// Mandatory audit reason (>=30 chars) captured on every create/update.
+  lastChangeReason String?
   createdById     String?
   updatedById     String?
   createdAt       DateTime    @default(now())
@@ -9230,4 +9240,227 @@ model PayoutItemProof {
 
   @@index([itemId, uploadedAt])
   @@map("payout_item_proofs")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Virtual Try-On (Phase 1: apparel). Design: docs/audits/VIRTUAL_TRY_ON_DESIGN.md.
+// Credits are ledger-derived only — no stored balances. Status/pool/kind fields
+// are TEXT (validated in the service layer) to keep the migration additive and
+// DB-enum-free, matching the design doc's SQL.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Pluggable try-on provider registry (MOCK first; HTTP_API / SELF_HOSTED later).
+model TryOnProvider {
+  id                  String   @id @default(cuid())
+  /// Stable key used by code, e.g. "mock", "provider-x".
+  key                 String   @unique
+  name                String
+  /// MOCK | HTTP_API | SELF_HOSTED
+  kind                String
+  baseUrl             String?
+  /// NONE | API_KEY | BEARER | CUSTOM_HEADER
+  authType            String   @default("NONE")
+  /// JSON array of try-on types this provider supports, e.g. ["APPAREL"].
+  supportedTypes      Json     @default("[\"APPAREL\"]")
+  priority            Int      @default(100)
+  isActive            Boolean  @default(false)
+  fallbackProviderId  String?
+  timeoutMs           Int      @default(30000)
+  /// MOCK only: { delayMs, failEvery, resultKey }.
+  mockConfig          Json?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  fallbackProvider    TryOnProvider?              @relation("TryOnProviderFallback", fields: [fallbackProviderId], references: [id], onDelete: SetNull)
+  providersFallingBack TryOnProvider[]            @relation("TryOnProviderFallback")
+  categoryPrimary     CategoryTryOnConfig[]       @relation("CategoryTryOnProvider")
+  categoryFallbacks   CategoryTryOnConfig[]       @relation("CategoryTryOnFallbackProvider")
+  credentials         TryOnProviderCredential[]
+  reservations        TryOnReservation[]
+  renders             TryOnRender[]
+
+  @@index([isActive, priority])
+  @@map("try_on_providers")
+}
+
+/// Provider secrets — AES-256-GCM via lib/courier/credential-cipher.ts, never plaintext.
+model TryOnProviderCredential {
+  id            String         @id @default(cuid())
+  providerId    String
+  environment   Environment    @default(PRODUCTION)
+  apiKey        String?
+  apiSecret     String?
+  headerName    String?
+  isActive      Boolean        @default(true)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  provider      TryOnProvider  @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, environment])
+  @@map("try_on_provider_credentials")
+}
+
+/// Per-category try-on config. Nearest ancestor row wins (walk parentId up).
+model CategoryTryOnConfig {
+  id                  String         @id @default(cuid())
+  categoryId          String         @unique
+  enabled             Boolean        @default(false)
+  /// APPAREL | BEAUTY | SURFACE (v1: APPAREL only has an adapter).
+  tryOnType           String         @default("APPAREL")
+  providerId          String?
+  fallbackProviderId  String?
+  /// Optional per-category free-tries override; NULL = inherit global setting.
+  freeTriesPerMonth   Int?
+  /// {"required":["GARMENT_IMAGE", ...]} — which assets gate the product-page icon.
+  assetPolicy         Json           @default("{\"required\":[\"GARMENT_IMAGE\"]}")
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  category            Category       @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  provider            TryOnProvider? @relation("CategoryTryOnProvider", fields: [providerId], references: [id], onDelete: SetNull)
+  fallbackProvider    TryOnProvider? @relation("CategoryTryOnFallbackProvider", fields: [fallbackProviderId], references: [id], onDelete: SetNull)
+
+  @@map("category_try_on_configs")
+}
+
+/// Vendor-uploaded try-on inputs (garment image, texture, manifest meta).
+model ProductTryOnAsset {
+  id          String    @id @default(cuid())
+  productId   String
+  /// GARMENT_IMAGE | TEXTURE_IMAGE | MANIFEST
+  assetType   String
+  r2Key       String
+  mimeType    String
+  bytes       Int
+  width       Int?
+  height      Int?
+  /// Type-specific meta, e.g. { tileSizeCm, shadeHex, garmentView }.
+  meta        Json?
+  /// PENDING | READY | REJECTED
+  status      String    @default("PENDING")
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  product     Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, status])
+  @@map("product_try_on_assets")
+}
+
+/// Shopper photo for try-on. Consent recorded; auto-deleted after TTL (24h default).
+model UserTryOnPhoto {
+  id              String    @id @default(cuid())
+  userId          String
+  r2Key           String
+  mimeType        String
+  bytes           Int
+  width           Int?
+  height          Int?
+  consentVersion  String
+  consentAt       DateTime
+  expiresAt       DateTime
+  deletedAt       DateTime?
+  createdAt       DateTime  @default(now())
+
+  user            User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reservations    TryOnReservation[]
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("user_try_on_photos")
+}
+
+/// Idempotent credit hold for one try-on render.
+model TryOnReservation {
+  id               String    @id @default(cuid())
+  /// Client-generated; retries with the same key return this row.
+  idempotencyKey   String    @unique
+  userId           String
+  vendorId         String
+  productId        String
+  /// APPAREL | BEAUTY | SURFACE
+  tryOnType        String
+  photoId          String
+  providerId       String?
+  /// USER_FREE | PLAN | WALLET | TEST | GUEST_PLATFORM (future)
+  pool             String
+  credits          Int
+  /// HELD | RENDERING | CONFIRMED | REFUNDED | EXPIRED
+  status           String    @default("HELD")
+  providerJobId    String?
+  failureReason    String?
+  heldAt           DateTime  @default(now())
+  confirmedAt      DateTime?
+  refundedAt       DateTime?
+  expiresAt        DateTime
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  vendor           Vendor            @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  product          Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  photo            UserTryOnPhoto    @relation(fields: [photoId], references: [id], onDelete: Cascade)
+  provider         TryOnProvider?    @relation(fields: [providerId], references: [id], onDelete: SetNull)
+  render           TryOnRender?
+  ledgerEntries    TryOnCreditLedger[]
+
+  @@index([userId, createdAt])
+  @@index([vendorId, createdAt])
+  @@index([status, expiresAt])
+  @@map("try_on_reservations")
+}
+
+/// Provider job tracking, 1:1 with a reservation.
+model TryOnRender {
+  id             String   @id @default(cuid())
+  reservationId  String   @unique
+  providerId     String
+  providerJobId  String?
+  /// QUEUED | RUNNING | SUCCEEDED | FAILED
+  status         String   @default("QUEUED")
+  resultKey      String?
+  resultThumbKey String?
+  latencyMs      Int?
+  error          String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  reservation    TryOnReservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  provider       TryOnProvider    @relation(fields: [providerId], references: [id], onDelete: Restrict)
+
+  @@index([status, createdAt])
+  @@map("try_on_renders")
+}
+
+/// Immutable credit audit across all pools. Balances are DERIVED from this
+/// table (sum of deltas per pool/owner/period) minus active holds — never stored.
+model TryOnCreditLedger {
+  id             String   @id @default(cuid())
+  /// USER_FREE | PLAN | WALLET | TEST | GUEST_PLATFORM
+  pool           String
+  vendorId       String?
+  userId         String?
+  /// "YYYY-MM" (Asia/Dhaka) for monthly pools, "ALL" otherwise.
+  periodKey      String
+  /// negative = debit, positive = credit/refund/grant.
+  delta          Int
+  /// RESERVE | CONFIRM | REFUND | EXPIRE | GRANT | ADJUST
+  reason         String
+  reservationId  String?
+  /// e.g. "reserve:{reservationId}" — unique, makes every transition idempotent.
+  idempotencyKey String   @unique
+  actorUserId    String?
+  note           String?
+  createdAt      DateTime @default(now())
+
+  vendor         Vendor?           @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  user           User?             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reservation    TryOnReservation? @relation(fields: [reservationId], references: [id], onDelete: SetNull)
+
+  @@index([vendorId, pool, periodKey])
+  @@index([userId, pool, periodKey])
+  @@index([pool, periodKey])
+  @@index([reservationId])
+  @@map("try_on_credit_ledger")
 }

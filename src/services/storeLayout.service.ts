@@ -202,6 +202,36 @@ export class StoreDecorationService {
     });
   }
 
+  /** Ownership guards for component-level routes. Component routes carry a
+   *  decorationId + componentId but historically never checked vendorId —
+   *  a vendor could mutate another vendor's decoration components by id
+   *  (IDOR). These helpers 404 foreign resources. */
+  async assertVendorDecoration(decorationId: string, vendorId: string) {
+    const row = await prisma.storeDecoration.findFirst({
+      where: { id: decorationId, vendorId },
+      select: { id: true },
+    });
+    if (!row) throw new Error('Decoration not found');
+  }
+
+  async assertVendorComponent(componentId: string, decorationId: string, vendorId: string) {
+    const row = await prisma.decorationComponent.findFirst({
+      where: { id: componentId, decorationId, decoration: { vendorId } },
+      select: { id: true },
+    });
+    if (!row) throw new Error('Component not found');
+  }
+
+  /** Ids of components that actually belong to the decoration — used to
+   *  reject reorder payloads containing foreign component ids. */
+  async decorationComponentIds(decorationId: string): Promise<string[]> {
+    const rows = await prisma.decorationComponent.findMany({
+      where: { decorationId },
+      select: { id: true },
+    });
+    return rows.map((r) => r.id);
+  }
+
   /** Public storefront — fetch the live default by slug or vendorId.
    *  Only an ACTIVE vendor has a public storefront: a SUSPENDED /
    *  DEACTIVATED / PENDING vendor resolves to null → 404. */

@@ -85,7 +85,7 @@ export function documentState(
   return days <= expiringSoonDays ? "EXPIRING_SOON" : "VALID";
 }
 
-const STATE_RANK: Record<KycState, number> = {
+export const STATE_RANK: Record<KycState, number> = {
   VALID: 5,
   EXPIRING_SOON: 4,
   EXPIRY_UNKNOWN: 3,

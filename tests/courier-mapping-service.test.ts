@@ -70,6 +70,9 @@ function createWorld(opts: {
   const matchWhere = (row: Row, where: Row = {}) =>
     Object.entries(where).every(([k, v]) => {
       if (v === undefined) return true;
+      if (v && typeof v === "object" && !(v instanceof Date) && "not" in (v as Row)) {
+        return row[k] !== (v as Row).not;
+      }
       if (v && typeof v === "object" && Array.isArray((v as Row).in)) {
         return (v as { in: unknown[] }).in.includes(row[k]);
       }

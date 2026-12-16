@@ -10,6 +10,7 @@ import {
   StorageLifecycleError,
 } from "../services/storage-lifecycle.service.ts";
 import { listVendorProductImagesFromR2 } from "../lib/cloudflare-r2.ts";
+import { storagePurchaseService } from "../modules/vendor-storage/storage-purchase.service.ts";
 import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient();
@@ -610,6 +611,54 @@ async getProductImagesFromR2(req: Request, res: Response) {
         success: false,
         message: error.message || "Failed to calculate charges",
       });
+    }
+  }
+
+  // ── storage plan purchases (gateway-verified) ────────────────────────────
+
+  /** GET /plans — sellable storage plans + the vendor's quota/purchase state. */
+  async getStoragePlans(req: Request, res: Response) {
+    try {
+      const vendorId = req.user?.vendorId?.toString();
+      if (!vendorId) {
+        return res.status(400).json({ success: false, message: "Vendor ID not found" });
+      }
+      const data = await storagePurchaseService.storageOverview(vendorId);
+      res.json({ success: true, data });
+    } catch (error: any) {
+      res.status(error?.status ?? 500).json({ success: false, message: error?.message || "Failed to load storage plans" });
+    }
+  }
+
+  /** POST /checkout — start a gateway payment for a storage plan. */
+  async storageCheckout(req: Request, res: Response) {
+    try {
+      const vendorId = req.user?.vendorId?.toString();
+      if (!vendorId) {
+        return res.status(400).json({ success: false, message: "Vendor ID not found" });
+      }
+      const data = await storagePurchaseService.startStorageCheckout(
+        vendorId,
+        { rawId: String((req.user as any)?.rawId ?? (req.user as any)?.id ?? "") },
+        { planKey: req.body?.planKey },
+      );
+      res.json({ success: true, data });
+    } catch (error: any) {
+      res.status(error?.status ?? 500).json({ success: false, message: error?.message || "Failed to start storage checkout" });
+    }
+  }
+
+  /** POST /sync-payments — re-verify the vendor's unfinished purchases. */
+  async syncStoragePayments(req: Request, res: Response) {
+    try {
+      const vendorId = req.user?.vendorId?.toString();
+      if (!vendorId) {
+        return res.status(400).json({ success: false, message: "Vendor ID not found" });
+      }
+      const data = await storagePurchaseService.syncPendingPurchases(vendorId);
+      res.json({ success: true, data });
+    } catch (error: any) {
+      res.status(error?.status ?? 500).json({ success: false, message: error?.message || "Failed to sync storage payments" });
     }
   }
 }

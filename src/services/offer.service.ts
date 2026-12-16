@@ -7,6 +7,7 @@ import type {
   DiscountType, 
   CreatorType,
 } from "@prisma/client";
+import { notifyAdmins, notifyVendorAudience } from "../lib/notify.ts";
 
 const prisma = new PrismaClient();
 
@@ -491,7 +492,26 @@ class AdminOfferService extends BaseOfferService {
       if (!current) throw new OfferTransitionError(404, 'Offer not found');
       throw new OfferTransitionError(409, `Offer is already ${current.status}; only PENDING offers can be approved or rejected`);
     }
-    
+
+    const decided = await prisma.offer.findUniqueOrThrow({
+      where: { id: offerId },
+      select: { id: true, title: true, createdByVendorId: true },
+    });
+
+    // Post-commit: tell the owning vendor (owner + offerManagement staff).
+    if (decided.createdByVendorId) {
+      notifyVendorAudience(decided.createdByVendorId, {
+        type: "PROMOTION",
+        title: approved ? 'Offer approved' : 'Offer rejected',
+        message: approved
+          ? `Your offer "${decided.title}" has been approved and is now live.`
+          : `Your offer "${decided.title}" was rejected. Reason: ${rejectionReason}`,
+        actionUrl: "/vendor-dashboard/offer/offer-manage",
+        dedupeKey: `offer-${status}:${offerId}`,
+        dedupeWindowMs: null,
+      }).catch((err) => console.error("offer-decision notification failed:", err));
+    }
+
     return prisma.offer.findUniqueOrThrow({ where: { id: offerId } });
   }
   
@@ -1366,9 +1386,20 @@ class VendorOfferService extends BaseOfferService {
       data: offerData,
       include: this.getVendorOfferIncludes()
     });
-    
+
     await this.logOfferActivity(offer.id, 'CREATED', vendorId, 'VENDOR');
-    
+
+    // Pending offers need an admin decision — alert offer-management staff.
+    if (offer.status === 'PENDING') {
+      notifyAdmins({
+        type: "PROMOTION",
+        title: "New offer awaiting approval",
+        message: `Vendor offer "${offer.title}" is pending review.`,
+        actionUrl: "/admin-dashboard/offer-manage",
+        dedupeKey: `offer-submitted:${offer.id}`,
+      }, "offerManagement").catch((err) => console.error("offer-submitted notification failed:", err));
+    }
+
     return offer;
   }
   

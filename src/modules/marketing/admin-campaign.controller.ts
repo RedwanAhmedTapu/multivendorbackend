@@ -48,7 +48,7 @@ export function createAdminCampaignController(service: CampaignService) {
   return {
     listPages: handle(async (req, res) => {
       const result = await service.listCampaignPages(parse(listPagesQuery, req.query));
-      res.json({ success: true, data: result.items, pagination: result.pagination });
+      res.json({ success: true, data: result.items, pagination: result.pagination, stats: result.stats });
     }),
     getProgramme: handle(async (req, res) => {
       res.json({ success: true, data: await service.getProgrammeByPage(req.params.pageId) });

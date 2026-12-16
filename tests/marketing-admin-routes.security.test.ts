@@ -121,9 +121,10 @@ test("access matrix: 10 routes × 7 identities", async () => {
 
 test("marketingManagement is a known key that only an admin may grant", () => {
   assert.ok(KNOWN_PERMISSION_KEYS.includes("marketingManagement"));
-  // posSubscriptionManagement (POS subscription admin) is the other admin-only grant.
-  // agentManagement (Agent Commission admin area) is the third.
-  assert.deepEqual([...ADMIN_ONLY_PERMISSION_KEYS], ["marketingManagement", "posSubscriptionManagement", "agentManagement"]);
+  // posSubscriptionManagement (POS subscription admin), agentManagement
+  // (Agent Commission admin), themeManagement (theme/palette admin) and the
+  // three advertisement* keys are the other admin-only grants.
+  assert.deepEqual([...ADMIN_ONLY_PERMISSION_KEYS], ["marketingManagement", "posSubscriptionManagement", "agentManagement", "themeManagement", "advertisementManagement", "advertisementApproval", "advertisementFinance"]);
   assert.deepEqual(validatePermissionPatch({ marketingManagement: true }, "ADMIN"), { ok: true });
   const v = validatePermissionPatch({ marketingManagement: true }, "VENDOR");
   assert.equal(v.ok, false);

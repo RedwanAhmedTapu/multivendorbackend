@@ -60,15 +60,24 @@ courierHubRouter.post("/sync-runs/:runId/retry-failed", CourierHubController.ret
 courierHubRouter.post("/sync-runs/:runId/cancel", CourierHubController.cancelRun);
 
 courierHubRouter.get("/provider-locations", CourierHubController.listProviderLocations);
+courierHubRouter.get("/catalogue-summary", CourierHubController.catalogueSummary);
+courierHubRouter.get("/export", CourierHubController.exportCatalogue);
 courierHubRouter.get("/data-quality", CourierHubController.dataQuality);
 
 // Location mapping. preview/apply are dry-run-first; apply only inserts AUTO
 // rows and never updates or deletes an existing mapping.
 courierHubRouter.get("/mappings/preview", CourierHubController.previewMappings);
+courierHubRouter.get("/mappings/preview-export", CourierHubController.exportMappingPreview);
 courierHubRouter.post("/mappings/apply", CourierHubController.applyMappings);
 courierHubRouter.post("/mappings/review", CourierHubController.createReviewedMapping);
+courierHubRouter.post("/mappings/bulk-delete", CourierHubController.bulkDeleteMappings);
+courierHubRouter.post("/mappings/bulk-apply", CourierHubController.bulkApplyMappings);
+courierHubRouter.get("/mappings/directory", CourierHubController.directoryMappings);
+courierHubRouter.get("/mappings/directory/:locationId", CourierHubController.directoryDetail);
 courierHubRouter.get("/mappings", CourierHubController.listMappings);
 courierHubRouter.patch("/mappings/:mappingId", CourierHubController.updateMappingLocation);
+courierHubRouter.delete("/mappings/:mappingId", CourierHubController.deleteMapping);
+courierHubRouter.get("/mappings/:mappingId/history", CourierHubController.mappingHistory);
 courierHubRouter.get("/mappings/locations", CourierHubController.searchMasterLocations);
 
 export default courierHubRouter;

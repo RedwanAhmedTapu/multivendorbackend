@@ -106,6 +106,16 @@ export function createFakeMarketingDb(seed: Partial<Store> = {}) {
         });
       },
       async count(a: Row = {}) { return s.pages.filter((p) => matches(p, a.where)).length; },
+      async groupBy({ by, where, _count }: Row = {}) {
+        const groups = new Map<string, Row>();
+        for (const p of s.pages.filter((x) => matches(x, where))) {
+          const key = by.map((k: string) => p[k]).join("|");
+          const g = groups.get(key) ?? { ...Object.fromEntries(by.map((k: string) => [k, p[k]])), _count: { _all: 0 } };
+          g._count._all++;
+          groups.set(key, g);
+        }
+        return [...groups.values()].map((g) => (_count ? g : (({ _count: _c, ...rest }) => rest)(g)));
+      },
       async update({ where, data, include }: Row) {
         const p = pageOf(where.id);
         if (!p) throw new Error("fake db: page not found");
@@ -166,7 +176,19 @@ export function createFakeMarketingDb(seed: Partial<Store> = {}) {
         s.registrations.push(row);
         return { ...row };
       },
-      async count(a = {}) { return s.registrations.filter((r) => matches(r, a.where)).length; },
+      async count(a: Row = {}) {
+        const w = { ...(a.where ?? {}) };
+        // Support the nested `campaign: { campaignPage: {...} }` filter used by
+        // the pending-reviews KPI: resolve it to a campaignId in-list.
+        const pageWhere = w.campaign?.campaignPage;
+        if (pageWhere) {
+          const pageIds = new Set(s.pages.filter((p) => matches(p, pageWhere)).map((p) => p.id));
+          const campaignIds = s.campaigns.filter((c) => pageIds.has(c.campaignPageId)).map((c) => c.id);
+          delete w.campaign;
+          w.campaignId = { in: campaignIds };
+        }
+        return s.registrations.filter((r) => matches(r, w)).length;
+      },
       async updateMany({ where, data }) {
         const rows = s.registrations.filter((r) => matches(r, where));
         for (const r of rows) Object.assign(r, data, { updatedAt: new Date() });

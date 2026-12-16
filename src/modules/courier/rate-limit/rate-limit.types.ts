@@ -53,6 +53,7 @@ export interface ProviderRateLimitView extends ProviderRateLimitSnapshot {
   providerId: string;
   slug: string;
   displayName: string;
+  logo?: string | null;
   environment: ProviderEnvironment;
   /** True when the row is the placeholder default, not a documented limit. */
   usingDefaults: boolean;

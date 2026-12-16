@@ -2,6 +2,7 @@ import redisClient from "../config/redis.ts";
 import crypto from "crypto";
 import axios from "axios";
 import { sendEmail } from "../services/email.service.ts";
+import { normalizeBdPhone } from "../lib/phone.ts";
 
 // ==================== Helper Functions ====================
 
@@ -21,26 +22,26 @@ function generateCode(length = 6): string {
 }
 
 /**
- * Validate Bangladesh phone number format
+ * Canonical Bangladesh mobile (01[3-9]XXXXXXXX) via the shared normalizer
+ * (src/lib/phone.ts): accepts 1XXXXXXXXX, 01…, +880/880 and separators.
  */
-function isValidPhone(phone: string): boolean {
-  // Accepts only numbers starting with 1 and total 10 digits (e.g., 1XXXXXXXXX)
-  return /^1[3-9]\d{8}$/.test(phone);
+function normalizePhone(phone: string): string | null {
+  return normalizeBdPhone(phone);
 }
 
+/**
+ * BulkSMS expects the national significant number without the trunk 0 —
+ * identical to what the old 10-digit-only flow sent.
+ */
+function toSmsNumber(canonicalPhone: string): string {
+  return canonicalPhone.startsWith("0") ? canonicalPhone.slice(1) : canonicalPhone;
+}
 
 /**
  * Validate email format
  */
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-}
-
-/**
- * Normalize phone number to consistent format
- */
-function normalizePhone(phone: string): string {
-  return phone.replace(/^\+88/, '');
 }
 
 // ==================== Rate Limiting ====================
@@ -82,12 +83,12 @@ interface OtpResponse {
  * Send OTP to phone number
  */
 export async function sendOtp(phone: string): Promise<OtpResponse> {
-  // Validate phone format
-  if (!isValidPhone(phone)) {
+  // Canonical BD mobile via the shared normalizer (01XXXXXXXXX).
+  const normalizedPhone = normalizePhone(phone);
+  if (!normalizedPhone) {
     throw new Error("Invalid phone number format");
   }
-
-  const normalizedPhone = normalizePhone(phone);
+  const smsNumber = toSmsNumber(normalizedPhone);
 
   // Rate limiting: 3 OTP requests per 15 minutes per phone
   const rateLimitKey = `otp:ratelimit:${normalizedPhone}`;
@@ -109,7 +110,7 @@ export async function sendOtp(phone: string): Promise<OtpResponse> {
     const message = `Your FinixMart OTP code is ${otp}. Valid for 5 minutes.`;
     
     // Use HTTPS for security
-    const url = `https://bulksmsbd.net/api/smsapi?api_key=${apiKey}&type=text&number=${normalizedPhone}&senderid=${senderId}&message=${encodeURIComponent(message)}`;
+    const url = `https://bulksmsbd.net/api/smsapi?api_key=${apiKey}&type=text&number=${smsNumber}&senderid=${senderId}&message=${encodeURIComponent(message)}`;
     
     const response = await axios.get(url, { 
       timeout: 10000,
@@ -139,14 +140,13 @@ export async function sendOtp(phone: string): Promise<OtpResponse> {
  * Verify OTP code
  */
 export async function verifyOtp(
-  phone: string, 
+  phone: string,
   otp: string
 ): Promise<string | null> {
-  if (!isValidPhone(phone)) {
+  const normalizedPhone = normalizePhone(phone);
+  if (!normalizedPhone) {
     throw new Error("Invalid phone number format");
   }
-
-  const normalizedPhone = normalizePhone(phone);
 
   // Rate limiting: 5 verification attempts per 5 minutes
   const attemptsKey = `otp:attempts:${normalizedPhone}`;

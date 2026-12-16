@@ -1,4 +1,5 @@
 import { prisma } from "../config/prisma.ts";
+import { recordNotification } from "../lib/notify.ts";
 import type {
   OrderStatus,
   PaymentStatus,
@@ -764,7 +765,7 @@ export const AdminOrderService = {
     }
 
     if (order.userId) {
-      await prisma.notification.create({
+      await recordNotification(prisma, {
         data: {
           type: "ORDER",
           title: "Order Confirmed",
@@ -910,7 +911,7 @@ export const AdminOrderService = {
     });
 
     if (order.userId) {
-      await prisma.notification.create({
+      await recordNotification(prisma, {
         data: {
           type: "ORDER",
           title: "Order Cancelled",
@@ -1112,7 +1113,7 @@ export const AdminOrderService = {
     }
 
     if (order.userId) {
-      await prisma.notification.create({
+      await recordNotification(prisma, {
         data: {
           type: "ORDER",
           title: "Order Cancelled",
@@ -1244,7 +1245,7 @@ export const AdminOrderService = {
       });
     });
 
-    await prisma.notification.create({
+    await recordNotification(prisma, {
       data: {
         type: "ORDER",
         title: "Order Status Updated by Admin",
@@ -2005,7 +2006,7 @@ export const AdminOrderService = {
     });
 
     if (refund.order.userId) {
-      await prisma.notification.create({
+      await recordNotification(prisma, {
         data: {
           type: "PAYMENT",
           title: "Refund Processed",
@@ -2085,7 +2086,7 @@ export const AdminOrderService = {
     });
 
     if (refund.order.userId) {
-      await prisma.notification.create({
+      await recordNotification(prisma, {
         data: {
           type: "ORDER",
           title: "Return Request Rejected",

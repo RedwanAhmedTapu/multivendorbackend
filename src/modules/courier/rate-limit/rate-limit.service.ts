@@ -284,7 +284,7 @@ export async function runProviderCall<T>(
 }
 
 export async function rateLimitView(
-  provider: { id: string; slug: string; displayName?: string | null; name?: string | null },
+  provider: { id: string; slug: string; displayName?: string | null; name?: string | null; logo?: string | null },
   environmentInput: unknown,
 ): Promise<ProviderRateLimitView> {
   const environment = normalizeEnvironment(environmentInput);
@@ -293,6 +293,7 @@ export async function rateLimitView(
     providerId: provider.id,
     slug: provider.slug,
     displayName: provider.displayName ?? provider.name ?? provider.slug,
+    logo: provider.logo ?? null,
     environment,
     usingDefaults: !entry.fromStore,
     ...providerLimiter.snapshot(limiterKey(provider.id, environment)),
@@ -300,7 +301,7 @@ export async function rateLimitView(
 }
 
 export async function updateRateLimitSettings(
-  provider: { id: string; slug: string; displayName?: string | null; name?: string | null },
+  provider: { id: string; slug: string; displayName?: string | null; name?: string | null; logo?: string | null },
   environmentInput: unknown,
   input: unknown,
 ): Promise<ProviderRateLimitView> {
@@ -337,6 +338,7 @@ export async function listRateLimitViews(environmentInput: unknown): Promise<Pro
           slug: provider.slug,
           displayName: provider.displayName,
           name: provider.name,
+          logo: provider.logo,
         },
         environment,
       ),
@@ -353,7 +355,7 @@ export async function updateProviderRateLimitSettings(
   if (!identifier) throw new RateLimitProviderNotFoundError("");
   const provider = await prisma.courierProviders.findFirst({
     where: { OR: [{ id: identifier }, { slug: identifier.toLowerCase() }] },
-    select: { id: true, slug: true, name: true, displayName: true },
+    select: { id: true, slug: true, name: true, displayName: true, logo: true },
   });
   if (!provider) throw new RateLimitProviderNotFoundError(identifier);
   return updateRateLimitSettings(provider, environmentInput, input);

@@ -8,12 +8,31 @@ import type {
   LoyaltyTransactionType 
 } from '@/types/customer.types.ts';
 import pkg from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import type { CustomerProfile } from '@/types/customer.types.ts';
 import * as XLSX from 'xlsx';
 import { ProductRatingService } from '../modules/product-module/services/product/product-rating.service.ts';
 
 const { PrismaClient, UserRole } = pkg;
 const prisma = new PrismaClient();
+
+/** Batched commerce stats attached to each customer row (see withOrderStats). */
+export interface CustomerOrderStats {
+  orders: number;
+  items: number;
+  delivered: number;
+  cancelled: number;
+  returned: number;
+  refunded: number;
+  failedToDeliver: number;
+  inProgress: number;
+  returns: number;
+  refunds: number;
+  cancelReasons: { reason: string; count: number }[];
+  lastLoginAt: string | null;
+  /** 0–100: delivered ÷ terminal orders; null when no terminal order exists. */
+  trustScore: number | null;
+}
 
 export class CustomerService {
   // Get all customers with filtering and pagination
@@ -89,8 +108,10 @@ export class CustomerService {
       prisma.user.count({ where })
     ]);
 
+    const data = await this.withOrderStats(customers);
+
     return {
-      data: customers,
+      data,
       pagination: {
         total,
         page,
@@ -100,9 +121,116 @@ export class CustomerService {
     };
   }
 
+  /**
+   * Per-customer commerce stats for the admin list/detail: order counts by
+   * status, units ordered, returns, refunds, cancellation reasons and last
+   * successful login — all batched for the page's user ids (no N+1).
+   * `stats` is attached to each row; absent stats mean "no orders yet".
+   */
+  private async withOrderStats<T extends { id: string }>(users: T[]): Promise<any[]> {
+    const ids = users.map((u) => u.id);
+    if (!ids.length) return users;
+    const idList = Prisma.join(ids);
+
+    const [byStatus, itemRows, cancelRows, returnRows, refundRows, loginRows] = await Promise.all([
+      prisma.order.groupBy({
+        by: ["userId", "status"],
+        where: { userId: { in: ids } },
+        _count: { _all: true },
+      }),
+      prisma.$queryRaw<Array<{ uid: string; items: number }>>`
+        SELECT o."userId" AS uid, COALESCE(SUM(oi.quantity), 0)::int AS items
+        FROM "orders" o
+        JOIN vendor_orders vo ON vo."orderId" = o.id
+        JOIN order_items oi ON oi."vendorOrderId" = vo.id
+        WHERE o."userId" IN (${idList})
+        GROUP BY o."userId"`,
+      prisma.$queryRaw<Array<{ uid: string; reason: string | null; c: number }>>`
+        SELECT o."userId" AS uid,
+               COALESCE(NULLIF(vo."cancelReason", ''), 'No reason given') AS reason,
+               COUNT(*)::int AS c
+        FROM vendor_orders vo
+        JOIN "orders" o ON o.id = vo."orderId"
+        WHERE vo.status = 'CANCELLED' AND o."userId" IN (${idList})
+        GROUP BY 1, 2`,
+      prisma.$queryRaw<Array<{ uid: string; c: number }>>`
+        SELECT o."userId" AS uid, COUNT(*)::int AS c
+        FROM vendor_returns vr
+        JOIN vendor_orders vo ON vo.id = vr."vendorOrderId"
+        JOIN "orders" o ON o.id = vo."orderId"
+        WHERE o."userId" IN (${idList})
+        GROUP BY 1`,
+      prisma.$queryRaw<Array<{ uid: string; c: number }>>`
+        SELECT o."userId" AS uid, COUNT(*)::int AS c
+        FROM refunds r
+        JOIN "orders" o ON o.id = r."orderId"
+        WHERE o."userId" IN (${idList})
+        GROUP BY 1`,
+      prisma.loginHistory.findMany({
+        where: { userId: { in: ids }, success: true },
+        orderBy: { loginAt: "desc" },
+        distinct: ["userId"],
+        select: { userId: true, loginAt: true },
+      }),
+    ]);
+
+    const itemsByUser = new Map(itemRows.map((r) => [r.uid, Number(r.items) || 0]));
+    const returnsByUser = new Map(returnRows.map((r) => [r.uid, Number(r.c) || 0]));
+    const refundsByUser = new Map(refundRows.map((r) => [r.uid, Number(r.c) || 0]));
+    const loginByUser = new Map(loginRows.filter((r) => r.userId).map((r) => [r.userId as string, r.loginAt]));
+    const cancelByUser = new Map<string, Map<string, number>>();
+    for (const r of cancelRows) {
+      const m = cancelByUser.get(r.uid) ?? new Map<string, number>();
+      m.set(r.reason ?? "No reason given", (m.get(r.reason ?? "No reason given") ?? 0) + Number(r.c));
+      cancelByUser.set(r.uid, m);
+    }
+
+    return users.map((u) => {
+      const counts: Record<string, number> = {};
+      let orders = 0;
+      for (const row of byStatus) {
+        if (row.userId !== u.id) continue;
+        const n = row._count._all;
+        counts[row.status] = (counts[row.status] ?? 0) + n;
+        orders += n;
+      }
+      const delivered = counts["DELIVERED"] ?? 0;
+      const cancelled = counts["CANCELLED"] ?? 0;
+      const returned = counts["RETURNED"] ?? 0;
+      const refunded = counts["REFUNDED"] ?? 0;
+      const failed = counts["FAILED_TO_DELIVER"] ?? 0;
+      const inProgress = orders - delivered - cancelled - returned - refunded - failed;
+      // Trust = share of terminal orders that were delivered cleanly.
+      const terminal = delivered + cancelled + returned + refunded + failed;
+      const trustScore = terminal > 0 ? Math.round((delivered / terminal) * 100) : null;
+      const reasons = [...(cancelByUser.get(u.id)?.entries() ?? [])]
+        .map(([reason, count]) => ({ reason, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 3);
+      return {
+        ...u,
+        stats: {
+          orders,
+          items: itemsByUser.get(u.id) ?? 0,
+          delivered,
+          cancelled,
+          returned,
+          refunded,
+          failedToDeliver: failed,
+          inProgress: Math.max(0, inProgress),
+          returns: returnsByUser.get(u.id) ?? 0,
+          refunds: refundsByUser.get(u.id) ?? 0,
+          cancelReasons: reasons,
+          lastLoginAt: loginByUser.get(u.id)?.toISOString() ?? null,
+          trustScore,
+        } satisfies CustomerOrderStats,
+      };
+    });
+  }
+
   // Get customer by ID
   async getCustomerById(id: string) {
-    return prisma.user.findUnique({
+    const customer = await prisma.user.findUnique({
       where: { id, role: UserRole.CUSTOMER },
       include: {
         customerProfile: true,
@@ -121,6 +249,9 @@ export class CustomerService {
         loyaltyTransactions: true
       }
     });
+    if (!customer) return null;
+    const [withStats] = await this.withOrderStats([customer]);
+    return withStats;
   }
 
   // Block/unblock customer - Fixed to work with your schema

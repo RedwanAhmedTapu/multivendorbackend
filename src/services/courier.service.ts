@@ -91,6 +91,26 @@ export class LiveCourierQuotesDisabledError extends Error {
   }
 }
 
+/** Thrown when credential deletion is blocked by shipments still in flight. */
+export class CredentialInUseError extends Error {
+  readonly code = 'CREDENTIAL_IN_USE';
+  readonly statusCode = 409;
+  readonly blockingOrders: {
+    id: string;
+    orderNumber: string | null;
+    status: string;
+    courierStatus: string | null;
+    courierTrackingId: string | null;
+    consignmentId: string | null;
+    createdAt: Date;
+  }[];
+  constructor(message: string, blockingOrders: CredentialInUseError['blockingOrders']) {
+    super(message);
+    this.name = 'CredentialInUseError';
+    this.blockingOrders = blockingOrders;
+  }
+}
+
 /**
  * The courier_pricing_rules rows checkout may apply: active, inside their
  * validity window (validFrom ≤ now < validTo, open-ended when validTo is null),
@@ -434,6 +454,160 @@ export function toPathaoItemWeightKg(weightKg: number): number {
     );
   }
   return Math.max(PATHAO_MIN_ITEM_WEIGHT_KG, weightKg);
+}
+
+/** Pathao `recipient_phone` contract (Merchant API): exactly 11 digits in BD
+ *  mobile format (`01…`). Only unambiguous normalizations are applied —
+ *  digits-only extraction and stripping a leading `880` country code when the
+ *  remainder is a valid BD mobile. Anything else fails validation; customer
+ *  data is never invented or truncated to fit. */
+const PATHAO_BD_MOBILE_RE = /^01\d{9}$/;
+
+export function normalizePathaoRecipientPhone(raw: string | null | undefined): string | null {
+  const digits = String(raw ?? '').replace(/\D/g, '');
+  let national = digits;
+  if (national.startsWith('880')) {
+    const rest = national.slice(3);
+    // International format drops the trunk 0: +880 1XXXXXXXXX.
+    if (rest.length === 10 && rest.startsWith('1')) national = `0${rest}`;
+    else if (rest.length === 11) national = rest;
+    else return null;
+  }
+  return PATHAO_BD_MOBILE_RE.test(national) ? national : null;
+}
+
+export interface PathaoBookingContact {
+  recipientName: string;
+  recipientPhone: string;
+  recipientSecondaryPhone?: string;
+  recipientAddress: string;
+  recipientCity: number;
+  recipientZone: number;
+  recipientArea: number;
+}
+
+/**
+ * Preflight validation of the Pathao order-creation payload against the
+ * Merchant API field contracts (recipient_name 3–100 chars, recipient_phone
+ * 11-digit BD mobile, recipient_address 10–220 chars, item_quantity positive
+ *  integer, item_weight 0.5–10 kg, amount_to_collect a non-negative integer —
+ *  0 for prepaid/EPS orders, the COD total for COD). Runs before any provider
+ *  call; a failure is a definitive rejection — nothing was sent — so the
+ *  booking slot is freed and the order data can be corrected and retried.
+ *  Returns the normalized contact fields actually sent to Pathao.
+ */
+export function validatePathaoBookingPayload(orderData: {
+  recipientName: string;
+  recipientPhone: string;
+  recipientSecondaryPhone?: string;
+  recipientAddress: string;
+  itemQuantity: number;
+  itemWeight: number;
+  codAmount: number;
+  deliveryArea?: {
+    courierCityId?: string | null;
+    courierZoneId?: string | null;
+    courierAreaId?: string | null;
+  } | null;
+}): PathaoBookingContact {
+  const problems: string[] = [];
+
+  const recipientName = String(orderData.recipientName ?? '').trim();
+  if (recipientName.length < 3 || recipientName.length > 100) {
+    problems.push(`recipient_name must be 3-100 characters; got ${recipientName.length}`);
+  }
+
+  const recipientPhone = normalizePathaoRecipientPhone(orderData.recipientPhone);
+  if (!recipientPhone) {
+    problems.push(
+      `recipient_phone must be a valid BD mobile number (11 digits starting 01); got "${orderData.recipientPhone}"`,
+    );
+  }
+
+  let recipientSecondaryPhone: string | undefined;
+  const secondaryRaw = String(orderData.recipientSecondaryPhone ?? '').trim();
+  if (secondaryRaw) {
+    const normalized = normalizePathaoRecipientPhone(secondaryRaw);
+    if (!normalized) {
+      problems.push(
+        `recipient_secondary_phone must be a valid BD mobile number (11 digits starting 01); got "${secondaryRaw}"`,
+      );
+    } else {
+      recipientSecondaryPhone = normalized;
+    }
+  }
+
+  const recipientAddress = String(orderData.recipientAddress ?? '').trim();
+  if (recipientAddress.length < 10 || recipientAddress.length > 220) {
+    problems.push(`recipient_address must be 10-220 characters; got ${recipientAddress.length}`);
+  }
+
+  if (!Number.isInteger(orderData.itemQuantity) || orderData.itemQuantity < 1) {
+    problems.push(`item_quantity must be a positive integer; got ${orderData.itemQuantity}`);
+  }
+
+  try {
+    toPathaoItemWeightKg(orderData.itemWeight);
+  } catch (weightError: any) {
+    problems.push(weightError?.message ?? `invalid item_weight ${orderData.itemWeight}`);
+  }
+
+  if (!Number.isInteger(orderData.codAmount) || orderData.codAmount < 0) {
+    problems.push(`amount_to_collect must be a non-negative integer; got ${orderData.codAmount}`);
+  }
+
+  const recipientCity = parseInt(String(orderData.deliveryArea?.courierCityId ?? ''), 10);
+  const recipientZone = parseInt(String(orderData.deliveryArea?.courierZoneId ?? ''), 10);
+  const recipientArea = parseInt(String(orderData.deliveryArea?.courierAreaId ?? ''), 10);
+  for (const [field, value] of [
+    ['recipient_city', recipientCity],
+    ['recipient_zone', recipientZone],
+    ['recipient_area', recipientArea],
+  ] as const) {
+    if (!Number.isInteger(value)) {
+      problems.push(`${field} must map to a Pathao location id; got "${value}"`);
+    }
+  }
+
+  if (problems.length > 0 || !recipientPhone) {
+    throw new Error(`Pathao booking payload invalid: ${problems.join('; ')}`);
+  }
+  return {
+    recipientName,
+    recipientPhone,
+    recipientSecondaryPhone,
+    recipientAddress,
+    recipientCity,
+    recipientZone,
+    recipientArea,
+  };
+}
+
+/** Human/log-safe detail for a failed Pathao HTTP call: status plus the
+ *  provider's message and per-field validation errors, secrets redacted. The
+ *  access token only travels in request headers, so response bodies carry no
+ *  credentials — redactSecrets is still applied defensively. */
+function pathaoProviderErrorDetail(error: any): string {
+  const status = error?.response?.status;
+  const statusText = typeof status === 'number' ? `HTTP ${status}` : 'request failed';
+  const data = error?.response?.data;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    const fallback = data == null ? (error?.message ?? 'unknown error') : JSON.stringify(data);
+    return `${statusText}: ${String(redactSecrets(String(fallback)))}`;
+  }
+  const parts: string[] = [];
+  if (typeof data.message === 'string' && data.message.trim()) {
+    parts.push(data.message.trim());
+  }
+  const fieldErrors = data.errors;
+  if (fieldErrors && typeof fieldErrors === 'object') {
+    for (const [field, messages] of Object.entries(fieldErrors)) {
+      const text = Array.isArray(messages) ? messages.join('; ') : String(messages);
+      if (text.trim()) parts.push(`${field}: ${text.trim()}`);
+    }
+  }
+  const body = parts.length > 0 ? parts.join(' | ') : JSON.stringify(data);
+  return `${statusText}: ${String(redactSecrets(body))}`;
 }
 
 /** Deterministic choice when several provider areas map to the same internal
@@ -926,25 +1100,47 @@ export class CourierService {
       throw new Error('Credentials not found');
     }
 
-    const activeOrders = await prisma.courierOrder.count({
-      where: {
-        courierProviderId: credential.courierProviderId,
-        vendorId: credential.vendorId || undefined,
-        status: {
-          notIn: ['DELIVERED', 'RETURNED', 'CANCELLED'],
-        },
+    const activeOrderWhere: PrismaTypes.CourierOrderWhereInput = {
+      courierProviderId: credential.courierProviderId,
+      vendorId: credential.vendorId || undefined,
+      status: {
+        notIn: ['DELIVERED', 'RETURNED', 'CANCELLED'],
       },
-    });
-
-    if (activeOrders > 0) {
-      throw new Error(
-        `Cannot delete credentials with ${activeOrders} active orders. Please complete them first.`
-      );
+    };
+    const activeOrders = await prisma.courierOrder.count({ where: activeOrderWhere });
+    if (activeOrders === 0) {
+      return await prisma.courierCredential.delete({
+        where: { id: credentialId },
+      });
     }
 
-    return await prisma.courierCredential.delete({
-      where: { id: credentialId },
+    const blocking = await prisma.courierOrder.findMany({
+      where: activeOrderWhere,
+      select: {
+        id: true,
+        status: true,
+        courierStatus: true,
+        courierTrackingId: true,
+        consignmentId: true,
+        createdAt: true,
+        order: { select: { orderNumber: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
     });
+
+    throw new CredentialInUseError(
+      `Cannot delete credentials with ${activeOrders} active orders. Please complete them first.`,
+      blocking.map((o) => ({
+        id: o.id,
+        orderNumber: o.order?.orderNumber ?? null,
+        status: o.status,
+        courierStatus: o.courierStatus,
+        courierTrackingId: o.courierTrackingId,
+        consignmentId: o.consignmentId,
+        createdAt: o.createdAt,
+      })),
+    );
   }
 
   /**
@@ -1573,7 +1769,9 @@ export class CourierService {
     });
 
     let best: { charge: number; courierProviderId: string; courierName: string; source: "CACHE" | "LIVE" | "MANUAL" } | null = null;
-    const liveQuotes = courierLiveQuotesEnabled();
+    // COURIER_LIVE_QUOTES gates PRODUCTION quote calls only; SANDBOX quotes are
+    // always permitted (sandbox endpoints cannot touch production data).
+    const liveQuotes = courierLiveQuotesEnabled() || activeEnvironment === "SANDBOX";
     for (const provider of providers) {
       for (const { warehouseId, locationId: pickupLocationId } of pickups) {
         // Safety switch: with COURIER_LIVE_QUOTES off, Pathao/RedX take no part
@@ -1725,9 +1923,13 @@ export class CourierService {
     resolvedPickup?: ResolvedWarehousePickup,
     environment?: ActiveEnvironment | string | null
   ): Promise<CourierPricing> {
-    // Safety switch (COURIER_LIVE_QUOTES): never call the Pathao price API while disabled.
-    if (!courierLiveQuotesEnabled()) throw new LiveCourierQuotesDisabledError('Pathao');
     const activeEnvironment = await resolveCourierEnvironment(environment);
+    // Safety switch (COURIER_LIVE_QUOTES): never call the Pathao price API
+    // against PRODUCTION while disabled. SANDBOX quotes are always allowed —
+    // they can only reach the provider's sandbox endpoints, never production.
+    if (!courierLiveQuotesEnabled() && activeEnvironment !== 'SANDBOX') {
+      throw new LiveCourierQuotesDisabledError('Pathao');
+    }
     const pickupArea = await this.getCourierServiceableArea(courierProviderId, pickupLocationId, 'pickup', activeEnvironment);
     const deliveryArea = await this.getCourierServiceableArea(
       courierProviderId,
@@ -1757,16 +1959,29 @@ export class CourierService {
     // different account (the call refuses if the platform credential changed).
     const priceResponse = await this.pathaoCalculatePrice(courierProviderId, priceData, environment, pickup.credentialId);
 
-    const rawDeliveryFee = priceResponse?.data?.delivery_fee;
+    // Production returns data.delivery_fee/data.cod_fee. The sandbox
+    // price-plan endpoint instead returns data.price/final_price and expresses
+    // COD as cod_percentage — accept those shapes ONLY for SANDBOX so an
+    // undocumented production response is still rejected, never zero-priced.
+    const priceData0 = priceResponse?.data ?? {};
+    const isSandboxQuote = activeEnvironment === 'SANDBOX';
+    const rawDeliveryFee = isSandboxQuote
+      ? (priceData0.delivery_fee ?? priceData0.price ?? priceData0.final_price)
+      : priceData0.delivery_fee;
     if (!isValidCourierDeliveryCharge(rawDeliveryFee)) {
       throw new Error(`Invalid or missing delivery fee received from Pathao API: ${rawDeliveryFee}`);
     }
     const codCharge =
-      typeof priceResponse?.data?.cod_fee === 'number' &&
-      Number.isFinite(priceResponse.data.cod_fee) &&
-      priceResponse.data.cod_fee >= 0
-        ? priceResponse.data.cod_fee
-        : 0;
+      typeof priceData0.cod_fee === 'number' &&
+      Number.isFinite(priceData0.cod_fee) &&
+      priceData0.cod_fee >= 0
+        ? priceData0.cod_fee
+        : isSandboxQuote &&
+            typeof priceData0.cod_percentage === 'number' &&
+            Number.isFinite(priceData0.cod_percentage) &&
+            priceData0.cod_percentage >= 0
+          ? (priceData0.cod_percentage / 100) * codAmount
+          : 0;
 
     return {
       courierProviderId,
@@ -1793,9 +2008,13 @@ export class CourierService {
     resolvedPickup?: ResolvedWarehousePickup,
     environment?: ActiveEnvironment | string | null
   ): Promise<CourierPricing> {
-    // Safety switch (COURIER_LIVE_QUOTES): never call the RedX price API while disabled.
-    if (!courierLiveQuotesEnabled()) throw new LiveCourierQuotesDisabledError('RedX');
     const activeEnvironment = await resolveCourierEnvironment(environment);
+    // Safety switch (COURIER_LIVE_QUOTES): never call the RedX price API
+    // against PRODUCTION while disabled. SANDBOX quotes are always allowed —
+    // they can only reach the provider's sandbox endpoints, never production.
+    if (!courierLiveQuotesEnabled() && activeEnvironment !== 'SANDBOX') {
+      throw new LiveCourierQuotesDisabledError('RedX');
+    }
     const pickupArea = await this.getCourierServiceableArea(courierProviderId, pickupLocationId, 'pickup', activeEnvironment);
     const deliveryArea = await this.getCourierServiceableArea(
       courierProviderId,
@@ -3370,10 +3589,13 @@ export class CourierService {
     let outgoingItemWeight: number;
     let storeId: number;
     let credentials: Awaited<ReturnType<CourierService['getPlatformCourierCredentials']>>;
+    let bookingContact: PathaoBookingContact;
     try {
       if (!orderData.merchantReference) {
         throw new Error('Pathao booking requires a merchantReference (1C-13 idempotency key)');
       }
+      // Merchant API field contracts — definitive rejection before any call.
+      bookingContact = validatePathaoBookingPayload(orderData);
       outgoingItemWeight = toPathaoItemWeightKg(orderData.itemWeight);
       // Pickup = the warehouse's own Pathao store; never CourierCredential.storeId.
       if (!orderData.warehousePickup) {
@@ -3405,13 +3627,13 @@ export class CourierService {
     const pathaoOrderData = {
       store_id: storeId, // the warehouse's mapped Pathao store (same as the quote)
       merchant_order_id: orderData.merchantReference, // 1C-13: deterministic per-logical-shipment reference (G1: was the undefined `orderDetails`)
-      recipient_name: orderData.recipientName,
-      recipient_phone: orderData.recipientPhone,
-      recipient_secondary_phone: orderData.recipientSecondaryPhone,
-      recipient_address: orderData.recipientAddress,
-      recipient_city: parseInt(orderData.deliveryArea.courierCityId!),
-      recipient_zone: parseInt(orderData.deliveryArea.courierZoneId!),
-      recipient_area: parseInt(orderData.deliveryArea.courierAreaId!),
+      recipient_name: bookingContact.recipientName,
+      recipient_phone: bookingContact.recipientPhone,
+      recipient_secondary_phone: bookingContact.recipientSecondaryPhone,
+      recipient_address: bookingContact.recipientAddress,
+      recipient_city: bookingContact.recipientCity,
+      recipient_zone: bookingContact.recipientZone,
+      recipient_area: bookingContact.recipientArea,
       delivery_type: orderData.deliveryType === 'EXPRESS' ? 12 : 48, // 12 for express, 48 for normal
       item_type: 2, // 2 for parcel, 1 for document
       special_instruction: orderData.specialInstructions || '',
@@ -3442,7 +3664,9 @@ export class CourierService {
       // shipment exists. Only a confirmed validation rejection is REJECTED;
       // timeouts, resets, 5xx/408/429, gateway errors and duplicate
       // merchant_order_id responses are UNKNOWN (the shipment MAY exist).
-      const wrapped = new Error(`Pathao order creation failed: ${error.message}`);
+      // The provider's field-level validation detail is preserved (redacted)
+      // so a 422 tells the operator exactly which field to fix.
+      const wrapped = new Error(`Pathao order creation failed: ${pathaoProviderErrorDetail(error)}`);
       (wrapped as any).courierBookingOutcome = classifyProviderBookingError(error);
       throw wrapped;
     }

@@ -31,12 +31,16 @@ import marketingAdminRoutes from "./modules/marketing/admin-campaign.routes.ts";
 import { createEmailSmsCampaignRouter } from "./modules/marketing/email-sms/campaign.routes.ts";
 import { prisma } from "./config/prisma.ts";
 import marketingVendorRoutes from "./modules/marketing/vendor-campaign.routes.ts";
+import adsRoutes from "./modules/ads/ads.routes.ts";
+import adsPaymentCallbackRoutes from "./modules/ads/ads-payment.routes.ts";
+import storagePaymentCallbackRoutes from "./modules/vendor-storage/storage-purchase.routes.ts";
+import { adsJobs } from "./modules/ads/ads.jobs.ts";
+import { ensureDefaultAdConfig } from "./modules/ads/ads.service.ts";
 import vendorManagementRoutes from "./routes/vendor.routes.ts";
 import customerRoutes from "./routes/customer.routes.ts";
 import orderRoutes from "./routes/order.routes.ts";
 import payoutRoutes from "./routes/payout.routes.ts";
 import chatRoutes from "./routes/chat.routes.ts";
-import shippingApi from "./routes/shippingProvider.routes.ts";
 import TermsRoutes from "./routes/terms.routes.ts";
 import { ChatSocket } from "./socket/chatSocket.ts";
 // ✅ FIX: import chatController so we can wire the socket instance into it
@@ -183,6 +187,11 @@ app.use("/api/campaigns", campaignPageRoutes);
 app.use("/api/marketing/admin", marketingAdminRoutes);
 app.use("/api/marketing/admin/email-sms", createEmailSmsCampaignRouter({ db: prisma as any }));
 app.use("/api/marketing/vendor", marketingVendorRoutes);
+// Advertisement system: /api/ads/{admin,vendor,public} + verified payment callbacks.
+app.use("/api/ads", adsRoutes);
+app.use("/api/ads-payments", adsPaymentCallbackRoutes);
+// Storage plan purchases: public gateway callbacks (verified server-side).
+app.use("/api/storage-payments", storagePaymentCallbackRoutes);
 
 app.use('/api/customer/profile', customerProfileRouter);
 app.use("/api/products", productRoutes);
@@ -211,7 +220,6 @@ app.use("/api/admin/commission", commissionRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/admin-fraud-providers", fraudProviderAdminRoutes);
 app.use("/api/payout", payoutRoutes);
-app.use("/api/shippingapi",shippingApi);
 // Courier Integration Hub (Phase 1). Must be mounted before /api/courier so
 // Express matches the more specific prefix first.
 app.use("/api/courier/hub", courierHubRouter);
@@ -304,7 +312,11 @@ await startJobRunner((runner) => {
   // Courier Hub: scheduled location sync is retired — sync is admin-initiated
   // so the SANDBOX/PRODUCTION environment always comes from the UI switch.
   for (const job of courierSyncJobs()) runner.register(job);
+  for (const job of adsJobs()) runner.register(job);
 });
+// Seed default ad placements once at boot (idempotent; never overwrites admin
+// edits). Independent of JOBS_ENABLED so serving works without the runner.
+ensureDefaultAdConfig().catch(() => {});
 
 // Virtual Try-On jobs run under their OWN flag (TRY_ON_JOBS_ENABLED), never
 // JOBS_ENABLED — enabling try-on must not start payout/commission/courier jobs.

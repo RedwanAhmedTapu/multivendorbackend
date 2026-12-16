@@ -71,7 +71,28 @@ router.post(
 router.post(
   "/purchase",
   authorizeRoles("VENDOR"),
-  vendorStorageController.purchaseStorage
+  // Storage is paid: /purchase now starts a gateway checkout (planKey), it no
+  // longer grants quota for free. The old {additionalGB} body is rejected.
+  vendorStorageController.storageCheckout
+);
+
+// Storage plan catalog + gateway checkout (paid quota grants).
+router.get(
+  "/plans",
+  authorizeRoles("VENDOR"),
+  vendorStorageController.getStoragePlans
+);
+
+router.post(
+  "/checkout",
+  authorizeRoles("VENDOR"),
+  vendorStorageController.storageCheckout
+);
+
+router.post(
+  "/sync-payments",
+  authorizeRoles("VENDOR"),
+  vendorStorageController.syncStoragePayments
 );
 
 router.get(

@@ -22,6 +22,7 @@ import {
   revokeAllUserSessions,
 } from "../services/authSession.service.ts";
 import { verifySecondFactor } from "../mfa/mfa.service.ts";
+import { normalizeBdPhone } from "../../../lib/phone.ts";
 
 
 const REFRESH_TOKEN_SECRET = process.env.REFRESH_TOKEN_SECRET;
@@ -496,12 +497,15 @@ export const forgotPassword = async (req: Request, res: Response) => {
     }
 
     if (phone) {
-      // Find user by phone
-      const user = await prisma.user.findFirst({
-        where: { phone }
-      });
+      // Canonical BD mobile (01XXXXXXXXX) — User.phone is stored canonical,
+      // so the lookup and the OTP must both use the normalized form. An
+      // unparseable number can never match a user: same generic response.
+      const canonicalPhone = normalizeBdPhone(phone);
+      const user = canonicalPhone
+        ? await prisma.user.findFirst({ where: { phone: canonicalPhone } })
+        : null;
 
-      if (!user) {
+      if (!user || !canonicalPhone) {
         // Don't reveal if user exists for security
         return res.json({ 
           message: "If an account with that phone exists, an OTP has been sent" 
@@ -509,7 +513,7 @@ export const forgotPassword = async (req: Request, res: Response) => {
       }
 
       // Send OTP for phone reset
-      await verificationService.sendOtp(phone);
+      await verificationService.sendOtp(canonicalPhone);
       return res.json({ 
         message: "If an account with that phone exists, an OTP has been sent" 
       });

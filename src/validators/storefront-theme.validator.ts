@@ -33,6 +33,10 @@ export const TRUST_TONES = ['primary', 'success', 'warning', 'danger', 'info', '
 export const HOME_LAYOUTS = ['layout_1', 'layout_2', 'layout_3'] as const;
 export const PRODUCT_LISTING_LAYOUTS = ['sidebar', 'top-filter', 'compact'] as const;
 export const PRODUCT_LAYOUTS = ['classic', 'gallery-left', 'sticky-buybox'] as const;
+// Single product page visual design presets (pages.product.design and
+// layoutOverrides.*.product). Twin of the frontend registry.
+export const PRODUCT_META_ROWS = ['split', 'stacked'] as const;
+export const PRODUCT_DENSITIES = ['compact', 'standard', 'spacious'] as const;
 export const CART_LAYOUTS = ['two-column', 'single-column'] as const;
 export const CHECKOUT_LAYOUTS = ['single-column', 'two-column'] as const;
 export const PRODUCT_SOURCES = ['flashSale', 'featured', 'newArrivals', 'trending', 'bestSelling', 'discounted'] as const;
@@ -144,6 +148,13 @@ export const simpleLinkSchema = z.strictObject({
 // unrecognised preset falls back to undefined (= today's rendering) instead of
 // rejecting the whole config. Strictness still applies to key names/types.
 const optionalPreset = <T extends readonly [string, ...string[]]>(values: T) => z.enum(values).optional().catch(undefined);
+
+// Single product page visual presets (pages.product.design and
+// layoutOverrides.*.product); unknown preset values fall back like the rest.
+const productPageDesignSchema = z.strictObject({
+  metaRow: optionalPreset(PRODUCT_META_ROWS),
+  density: optionalPreset(PRODUCT_DENSITIES),
+});
 
 export const topbarSchema = z.strictObject({
   enabled: z.boolean(),
@@ -326,6 +337,7 @@ const layoutOverrideSchema = z.strictObject({
       promoPlacement: promoPlacementSchema.optional(),
     })
     .optional(),
+  product: productPageDesignSchema.optional(),
 });
 
 export const storefrontThemeConfigSchema = z.strictObject({
@@ -356,7 +368,10 @@ export const storefrontThemeConfigSchema = z.strictObject({
         if (dupe) ctx.addIssue({ code: 'custom', path: ['sections', ...dupe.path], message: dupe.message });
       }),
     productListing: z.strictObject({ layout: z.enum(PRODUCT_LISTING_LAYOUTS) }),
-    product: z.strictObject({ layout: z.enum(PRODUCT_LAYOUTS) }),
+    product: z.strictObject({
+      layout: z.enum(PRODUCT_LAYOUTS),
+      design: productPageDesignSchema.optional(),
+    }),
     cart: z.strictObject({ layout: z.enum(CART_LAYOUTS) }),
     checkout: z.strictObject({ layout: z.enum(CHECKOUT_LAYOUTS), visualOnly: z.literal(true) }),
   }),

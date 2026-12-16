@@ -19,6 +19,7 @@
 // one admin-side notification per recipient per submission.
 
 import { Decimal } from "@prisma/client/runtime/library";
+import { recordNotification } from "../../lib/notify.ts";
 import { effectivePrice } from "../shared/pricing.ts";
 import {
   campaignPhase,
@@ -87,8 +88,8 @@ export function createVendorCampaignService(db: MarketingDb, deps: { now?: () =>
       tx.employee.findMany({ where: { vendorId: null, isActive: true }, select: { id: true, permissions: true } }),
     ]);
     return [
-      ...admins.map((a) => ({ targetType: "USER", targetId: a.id as string })),
-      ...staff.filter((e) => (e.permissions as Record<string, unknown> | null)?.marketingManagement === true).map((e) => ({ targetType: "EMPLOYEE", targetId: e.id as string })),
+      ...admins.map((a) => ({ targetType: "USER" as const, targetId: a.id as string })),
+      ...staff.filter((e) => (e.permissions as Record<string, unknown> | null)?.marketingManagement === true).map((e) => ({ targetType: "EMPLOYEE" as const, targetId: e.id as string })),
     ];
   }
 
@@ -110,6 +111,7 @@ export function createVendorCampaignService(db: MarketingDb, deps: { now?: () =>
     return {
       id: p.id,
       campaignPageId: p.campaignPageId,
+      priority: p.priority ?? 0,
       title: p.campaignPage.title,
       slug: p.campaignPage.slug,
       heroImage: p.campaignPage.heroImage,
@@ -145,12 +147,14 @@ export function createVendorCampaignService(db: MarketingDb, deps: { now?: () =>
   // ── list / detail ─────────────────────────────────────────────────────────
 
   /** PUBLISHED programmes whose campaign has not ended, soonest registration deadline first. */
-  async function listCampaigns(vendorId: string, q: { page?: number; limit?: number }) {
+  async function listCampaigns(vendorId: string, q: { search?: string; page?: number; limit?: number }) {
     const t = now();
     const all = await db.marketingCampaign.findMany({ where: { status: "PUBLISHED" }, include: PROGRAMME_INCLUDE });
+    const term = q.search?.trim().toLowerCase();
     const visible = all
       .filter((p) => p.campaignPage?.startDate && p.campaignPage?.endDate && endOf(p) > t)
-      .sort((a, b) => new Date(a.registrationEndAt).getTime() - new Date(b.registrationEndAt).getTime() || endOf(a).getTime() - endOf(b).getTime());
+      .filter((p) => !term || (p.title ?? "").toLowerCase().includes(term) || (p.campaignPage?.slug ?? "").toLowerCase().includes(term))
+      .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || new Date(a.registrationEndAt).getTime() - new Date(b.registrationEndAt).getTime() || endOf(a).getTime() - endOf(b).getTime());
     const { skip, take, page, limit } = pageArgs(q.page, q.limit);
     const rows = visible.slice(skip, skip + take);
     const counts = await myCountsByProgramme(db, vendorId, rows.map((r) => r.id));
@@ -158,6 +162,11 @@ export function createVendorCampaignService(db: MarketingDb, deps: { now?: () =>
       items: rows.map((p) => campaignView(p, counts.get(p.id) ?? {})),
       // Earliest end among the visible campaigns (null when there are none).
       earliestEndAt: visible.length ? visible.map(endOf).reduce((a, b) => (b < a ? b : a)) : null,
+      stats: {
+        total: visible.length,
+        registrationOpen: visible.filter((p) => p.registrationEndAt && new Date(p.registrationEndAt) > t && (!p.registrationStartAt || new Date(p.registrationStartAt) <= t)).length,
+        live: visible.filter((p) => p.campaignPage?.startDate && new Date(p.campaignPage.startDate) <= t).length,
+      },
       pagination: pagination(page, limit, visible.length),
     };
   }
@@ -314,7 +323,7 @@ export function createVendorCampaignService(db: MarketingDb, deps: { now?: () =>
         const store = vendor?.storeName ?? "A vendor";
         const n = created.length;
         for (const r of await adminRecipients(tx)) {
-          await tx.notification.create({
+          await recordNotification(tx, {
             data: {
               type: "PROMOTION",
               title: "New campaign registrations",
@@ -415,15 +424,25 @@ export function createVendorCampaignService(db: MarketingDb, deps: { now?: () =>
     });
   }
 
-  async function listMyRegistrations(vendorId: string, q: { status?: string; campaignId?: string; page?: number; limit?: number }) {
+  async function listMyRegistrations(vendorId: string, q: { status?: string; campaignId?: string; search?: string; sort?: string; page?: number; limit?: number }) {
     const where: Args = { vendorId };
     if (q.status) where.status = q.status;
     if (q.campaignId) where.campaignId = q.campaignId;
+    if (q.search?.trim()) where.product = { name: { contains: q.search.trim(), mode: "insensitive" } };
     const { skip, take, page, limit } = pageArgs(q.page, q.limit);
-    const [rows, total] = await Promise.all([
+    const orderBy =
+      q.sort === "oldest" ? { createdAt: "asc" as const }
+      : q.sort === "price_asc" ? { campaignPrice: "asc" as const }
+      : q.sort === "price_desc" ? { campaignPrice: "desc" as const }
+      : q.sort === "title_asc" ? { campaign: { campaignPage: { title: "asc" as const } } }
+      : q.sort === "title_desc" ? { campaign: { campaignPage: { title: "desc" as const } } }
+      : { createdAt: "desc" as const };
+    const statsWhere: Args = { vendorId };
+    if (q.campaignId) statsWhere.campaignId = q.campaignId;
+    const [rows, total, statusGroups] = await Promise.all([
       db.campaignRegistration.findMany({
         where,
-        orderBy: { createdAt: "desc" },
+        orderBy,
         skip,
         take,
         include: {
@@ -433,7 +452,11 @@ export function createVendorCampaignService(db: MarketingDb, deps: { now?: () =>
         },
       }),
       db.campaignRegistration.count({ where }),
+      db.campaignRegistration.groupBy({ by: ["status"], where: statsWhere, _count: { _all: true } }),
     ]);
+    const stats: Record<string, number> = { PENDING: 0, APPROVED: 0, REJECTED: 0, WITHDRAWN: 0 };
+    for (const g of statusGroups) stats[String(g.status)] = g._count._all;
+    stats.total = Object.values(stats).reduce((a, b) => a + b, 0);
     const items = rows.map((r) => ({
       id: r.id,
       status: r.status,
@@ -456,7 +479,7 @@ export function createVendorCampaignService(db: MarketingDb, deps: { now?: () =>
       product: r.product,
       variant: { id: r.variant.id, sku: r.variant.sku, currentPrice: effectivePrice(r.variant.price, r.variant.specialPrice).price.toString(), stock: r.variant.stock },
     }));
-    return { items, pagination: pagination(page, limit, total) };
+    return { items, stats, pagination: pagination(page, limit, total) };
   }
 
   return { listCampaigns, getCampaign, register, editRegistration, withdrawRegistration, listMyRegistrations };

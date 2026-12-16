@@ -15,6 +15,9 @@ import axios from "axios";
 const SMS_KEY = "TEST_SMS_API_KEY_9f2c71";
 process.env.BULKSMS_API_KEY = SMS_KEY;
 process.env.BULKSMS_SENDER_ID = "TEST_SENDER";
+process.env.REDIS_HOST ??= "127.0.0.1";
+process.env.REDIS_PORT ??= "6379";
+process.env.REDIS_PASSWORD ??= "test-only";
 const redisClient = (await import("../src/config/redis.ts")).default as any;
 const verification = await import("../src/services/verification.service.ts");
 

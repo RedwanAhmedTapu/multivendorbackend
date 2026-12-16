@@ -64,6 +64,7 @@ const ROUTES: [string, string, Group][] = [
   ["get", "/admin/providers", "A"],
   ["get", "/admin/providers/:providerId", "A"],
   ["post", "/admin/providers", "A"],
+  ["post", "/admin/providers/logo", "A"],
   ["put", "/admin/providers/:providerId", "A"],
   ["delete", "/admin/providers/:providerId", "A"],
   ["patch", "/admin/providers/:providerId/toggle", "A"],
@@ -179,11 +180,11 @@ const WHO: Who[] = ["ADMIN", "ADMIN_SIDE_EMPLOYEE", "VENDOR_EMPLOYEE", "VENDOR",
 
 // ── inventory ───────────────────────────────────────────────────────────────
 
-test("exactly the 49 known routes are mounted (38 A / 6 B / 3 C / 2 D)", () => {
+test("exactly the 50 known routes are mounted (39 A / 6 B / 3 C / 2 D)", () => {
   const mounted = routeLayers().flatMap((l: any) => Object.keys(l.route.methods).map((m) => `${m} ${l.route.path}`)).sort();
   assert.deepEqual(mounted, ROUTES.map(([m, p]) => `${m} ${p}`).sort());
   const count = (g: Group) => ROUTES.filter((r) => r[2] === g).length;
-  assert.deepEqual([count("A"), count("B"), count("C"), count("D")], [38, 6, 3, 2]);
+  assert.deepEqual([count("A"), count("B"), count("C"), count("D")], [39, 6, 3, 2]);
 });
 
 test("route stacks: A has blockVendorEmployees, B has neither guard, C has requireVendorScope", () => {

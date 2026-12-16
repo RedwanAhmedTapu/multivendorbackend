@@ -37,6 +37,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Decimal } from "@prisma/client/runtime/library";
 import { prisma, prismaDirect } from "../../config/prisma.ts";
+import { notifyAdmins, recordNotification } from "../../lib/notify.ts";
 import {
   PAYOUT_CYCLES,
   PAYOUT_SETTING_KEY,
@@ -1274,7 +1275,7 @@ export function createPayoutService(deps: { db?: PayoutDb; txDb?: PayoutDb; post
         await tx.vendorPayable.update({ where: { vendorId: item.vendorId }, data: { totalPaid: { increment: dec(item.amount) }, totalPayouts: { increment: 1 }, lastPayoutAt: paidAt, nextPayoutDate: nextPayoutDate(rule, new Date(paidAt.getTime() + DAY)) } });
         await refreshBatch(tx, item.batchId);
         await audit(tx, "PayoutBatchItem", itemId, "ITEM_PAID", { status: "APPROVED" }, { status: "PAID", amount: dec(item.amount).toFixed(2), reference, method, trxId: waiver ? null : trxId, waived: waiver, paidAt: paidAt.toISOString(), voucherId }, actor);
-        await tx.notification.create({ data: { type: "SYSTEM", title: "Payout sent", message: `FinixMart sent your payout of ৳${dec(item.amount).toFixed(2)} (ref ${reference}).`, targetType: "VENDOR", targetId: item.vendorId, actionUrl: "/vendor-dashboard/payouts" } });
+        await recordNotification(tx, { data: { type: "SYSTEM", title: "Payout sent", message: `FinixMart sent your payout of ৳${dec(item.amount).toFixed(2)} (ref ${reference}).`, targetType: "VENDOR", targetId: item.vendorId, actionUrl: "/vendor-dashboard/payouts" } });
         return { item: await tx.payoutBatchItem.findUnique({ where: { id: itemId } }), duplicate: false };
       }, { timeout: 15_000 });
     } catch (e) {
@@ -1326,16 +1327,28 @@ export function createPayoutService(deps: { db?: PayoutDb; txDb?: PayoutDb; post
     if (item.status !== "PAID") throw new PayoutError(`Only a paid item can be marked failed (this one is ${String(item.status).toLowerCase()})`, 409, "INVALID_STATE");
     const already = await db.payoutTransaction.findFirst({ where: { itemId, event: "FAILED" }, select: { id: true } });
     if (already) throw new PayoutError("This item is already recorded as failed", 409, "INVALID_STATE");
-    return txDb.$transaction(async (tx: PayoutDb) => {
+    const result = await txDb.$transaction(async (tx: PayoutDb) => {
       await lock(tx, "item", itemId);
       const claimed = await tx.payoutBatchItem.updateMany({ where: { id: itemId, status: "PAID" }, data: { status: "FAILED" } });
       if (claimed.count !== 1) throw new PayoutError("The item changed at the same time. Reload and try again.", 409, "CONFLICT");
       await recordTransaction(tx, item, { event: "FAILED", method: item.method ?? "BANK_TRANSFER", reference: item.reference ?? null, failureCode, failureReason: reason, actor });
       await refreshBatch(tx, item.batchId);
       await audit(tx, "PayoutBatchItem", itemId, "ITEM_FAILED", { status: "PAID" }, { status: "FAILED", reason, failureCode }, actor);
-      await tx.notification.create({ data: { type: "SYSTEM", title: "Payout delayed", message: `Your payout of ৳${dec(item.amount).toFixed(2)} could not be completed. FinixMart is checking with the bank.`, targetType: "VENDOR", targetId: item.vendorId, actionUrl: "/vendor-dashboard/payouts" } });
+      await recordNotification(tx, { data: { type: "SYSTEM", title: "Payout delayed", message: `Your payout of ৳${dec(item.amount).toFixed(2)} could not be completed. FinixMart is checking with the bank.`, targetType: "VENDOR", targetId: item.vendorId, actionUrl: "/vendor-dashboard/payouts" } });
       return tx.payoutBatchItem.findUnique({ where: { id: itemId } });
     });
+
+    // Post-commit: payout failures need admin attention.
+    notifyAdmins({
+      type: "PAYOUT",
+      title: "Payout failed",
+      message: `Payout item ${itemId} (৳${dec(item.amount).toFixed(2)}) failed: ${reason}`,
+      actionUrl: "/admin-dashboard/payouts",
+      dedupeKey: `payout-failed:${itemId}`,
+      dedupeWindowMs: null,
+    }).catch((err) => console.error("payout-failed notification failed:", err));
+
+    return result;
   }
 
   /** Bank confirmed the return: post the payout reversal voucher and close the item. */
@@ -1351,7 +1364,7 @@ export function createPayoutService(deps: { db?: PayoutDb; txDb?: PayoutDb; post
     if (reversalDate.getTime() > clock().getTime() + 60_000) throw new PayoutError("The reversal date can't be in the future", 400, "VALIDATION");
     const { voucherId, pendingApproval } = await postReversal({ payoutItemId: item.id, vendorId: item.vendorId, amount, reversalDate, reason, createdBy: actor.userId });
     if (pendingApproval) throw new PayoutError("The reversal voucher is waiting for accounting approval. Approve it in Accounting, then confirm again.", 409, "VOUCHER_PENDING_APPROVAL");
-    return txDb.$transaction(async (tx: PayoutDb) => {
+    const result = await txDb.$transaction(async (tx: PayoutDb) => {
       await lock(tx, "item", itemId);
       const claimed = await tx.payoutBatchItem.updateMany({ where: { id: itemId, status: "FAILED" }, data: { status: "REVERSED" } });
       if (claimed.count !== 1) throw new PayoutError("The item changed at the same time. Reload and try again.", 409, "CONFLICT");
@@ -1361,9 +1374,20 @@ export function createPayoutService(deps: { db?: PayoutDb; txDb?: PayoutDb; post
       await recordTransaction(tx, item, { event: "REVERSED", method: item.method ?? "BANK_TRANSFER", reference: reversalReference, actor });
       await refreshBatch(tx, item.batchId);
       await audit(tx, "PayoutBatchItem", itemId, "ITEM_REVERSED", { status: "FAILED" }, { status: "REVERSED", amount: amount.toFixed(2), reason, voucherId, reversalId: reversal.id }, actor);
-      await tx.notification.create({ data: { type: "SYSTEM", title: "Payout returned", message: `A failed payout of ৳${amount.toFixed(2)} was returned to FinixMart and credited back to your payout balance.`, targetType: "VENDOR", targetId: item.vendorId, actionUrl: "/vendor-dashboard/payouts" } });
+      await recordNotification(tx, { data: { type: "SYSTEM", title: "Payout returned", message: `A failed payout of ৳${amount.toFixed(2)} was returned to FinixMart and credited back to your payout balance.`, targetType: "VENDOR", targetId: item.vendorId, actionUrl: "/vendor-dashboard/payouts" } });
       return { item: await tx.payoutBatchItem.findUnique({ where: { id: itemId } }), reversal, voucherId };
     });
+
+    notifyAdmins({
+      type: "PAYOUT",
+      title: "Payout returned",
+      message: `Payout item ${itemId} (৳${amount.toFixed(2)}) was returned by the bank and reversed.`,
+      actionUrl: "/admin-dashboard/payouts",
+      dedupeKey: `payout-reversed:${itemId}`,
+      dedupeWindowMs: null,
+    }).catch((err) => console.error("payout-reversed notification failed:", err));
+
+    return result;
   }
 
   // ─── export ─────────────────────────────────────────────────────────────

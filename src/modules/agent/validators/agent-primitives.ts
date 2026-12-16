@@ -7,6 +7,7 @@
 
 import Decimal from "decimal.js";
 import { z } from "zod";
+import { normalizeBdPhone } from "../../../lib/phone.ts";
 
 const MAX_MONEY = new Decimal("9999999999999999.99"); // Decimal(18,2)
 
@@ -75,17 +76,19 @@ export const emailSchema = z
   .max(254, { error: "Email is too long" })
   .pipe(z.email({ error: "Enter a valid email address" }));
 
-/** Bangladeshi mobile number → "01XXXXXXXXX". Accepts +880 / 880 prefixes. */
+/** Bangladeshi mobile number → "01XXXXXXXXX". Delegates to the shared
+ *  canonical normalizer (src/lib/phone.ts): accepts 1XXXXXXXXX, 01XXXXXXXXX,
+ *  +880/880 prefixes and harmless separators; never truncates or invents. */
 export const bdPhoneSchema = z
   .string()
   .trim()
   .transform((v, ctx) => {
-    const digits = v.replace(/[\s-]/g, "").replace(/^\+?880/, "0");
-    if (!/^01[3-9]\d{8}$/.test(digits)) {
+    const normalized = normalizeBdPhone(v);
+    if (!normalized) {
       ctx.addIssue({ code: "custom", message: "Enter a valid Bangladeshi mobile number (01XXXXXXXXX)" });
       return z.NEVER;
     }
-    return digits;
+    return normalized;
   });
 
 export const passwordSchema = z

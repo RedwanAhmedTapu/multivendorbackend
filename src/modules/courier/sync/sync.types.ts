@@ -56,6 +56,10 @@ export interface SyncDb {
   courierSyncBatch: {
     create(args: { data: Record<string, any> }): Promise<any>;
     update(args: { where: Record<string, any>; data: Record<string, any> }): Promise<any>;
+    updateMany(args: {
+      where: Record<string, any>;
+      data: Record<string, any>;
+    }): Promise<{ count: number }>;
     findFirst(args: { where: Record<string, any>; orderBy?: any }): Promise<any>;
     findMany(args: { where?: Record<string, any>; orderBy?: any; take?: number }): Promise<any[]>;
   };

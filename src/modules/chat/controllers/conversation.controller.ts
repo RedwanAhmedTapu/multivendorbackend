@@ -27,7 +27,8 @@ async function resolveCounterpart(
   type: string,
   myType: ParticipantType,
   other: Counterpart,
-  productId?: string,
+  productId: string | undefined,
+  actor?: { vendorId?: string | null; employeeId?: string | null },
 ): Promise<{ participant: Counterpart } | { status: number; error: string }> {
   const notFound = { status: 404, error: "Not found" };
   if (type === "PRODUCT_INQUIRY") {
@@ -42,7 +43,20 @@ async function resolveCounterpart(
   }
   if (type === "USER_SUPPORT" || type === "VENDOR_SUPPORT") {
     const expected = type === "USER_SUPPORT" ? "CUSTOMER" : "VENDOR";
-    if (myType !== expected || (other.type !== "ADMIN" && other.type !== "EMPLOYEE")) return { status: 403, error: "Forbidden" };
+    let allowed = myType === expected;
+    // Vendor-side employees may also open VENDOR_SUPPORT — but only when the
+    // employee row itself is active, belongs to the caller's vendor, and holds
+    // the customerSupport permission. Admin-side employees (vendorId null) are
+    // unaffected: they reach support conversations through the staff paths.
+    if (!allowed && type === "VENDOR_SUPPORT" && myType === "EMPLOYEE" && actor?.vendorId && actor?.employeeId) {
+      const employee = await prisma.employee.findUnique({
+        where: { id: actor.employeeId },
+        select: { isActive: true, vendorId: true, permissions: true },
+      });
+      allowed = !!employee && employee.isActive && employee.vendorId === actor.vendorId &&
+        !!((employee.permissions ?? {}) as Record<string, unknown>).customerSupport;
+    }
+    if (!allowed || (other.type !== "ADMIN" && other.type !== "EMPLOYEE")) return { status: 403, error: "Forbidden" };
     // SUPPORT_INBOX_ID sentinel (cuid-shaped so it passes DTO validation): the
     // requester doesn't know a staff id — resolve it to a deterministic active
     // admin-side employee (prefer support staff). Any support staff can still
@@ -87,7 +101,7 @@ export async function findOrCreate(req: Request, res: Response) {
     // Phase 0: who may open which conversation, with whom. The caller is always
     // "me" (server identity); the counterpart must be a real record of the
     // right kind, and its vendor name/avatar come from the database.
-    const other = await resolveCounterpart(data.type, myType, data.otherParticipant, data.productId);
+    const other = await resolveCounterpart(data.type, myType, data.otherParticipant, data.productId, (req as any).user);
     if ("status" in other) return res.status(other.status).json({ error: other.error });
 
     const result = await service.findOrCreate(

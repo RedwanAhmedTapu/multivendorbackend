@@ -832,6 +832,32 @@ setDefaultBankAccount = async (req: Request, res: Response) => {
     });
   }
 }
+// Vendor self-service expiry date for time-boxed document types
+// (TRADE_LICENSE / VAT_CERTIFICATE). Ownership is enforced by the route's
+// ownVendor() middleware plus the vendorId check in the service.
+updateDocumentExpiry = async (req: Request, res: Response) => {
+  try {
+    const { id: vendorId, documentId } = req.params;
+    const { expiresAt } = req.body ?? {};
+    const document = await this.vendorService.updateDocumentExpiry(
+      vendorId,
+      documentId,
+      expiresAt,
+    );
+    res.json({
+      success: true,
+      data: document,
+      message: "Document expiry date updated successfully",
+    });
+  } catch (error: any) {
+    res.status(error?.statusCode ?? 500).json({
+      success: false,
+      message: "Failed to update document expiry date",
+      error: error.message,
+    });
+  }
+};
+
 deleteDocument = async (req: Request, res: Response) => {
   try {
     const { documentId } = req.params;

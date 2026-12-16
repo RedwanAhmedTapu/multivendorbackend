@@ -1,7 +1,52 @@
 // src/services/user-address.service.ts
 import { PrismaClient, Prisma } from '@prisma/client';
+import { normalizeBdPhone } from '../lib/phone.ts';
 
 const prisma = new PrismaClient();
+
+/** Canonical BD mobile (01XXXXXXXXX); rejects malformed input with a 400. */
+function normalizeAddressPhone(phone: string): string {
+  const canonical = normalizeBdPhone(phone);
+  if (!canonical) {
+    const error = new Error('Phone number must be a valid Bangladeshi mobile number (01XXXXXXXXX)');
+    (error as any).statusCode = 400;
+    throw error;
+  }
+  return canonical;
+}
+
+// Courier booking (Pathao preflight) requires recipient_address of 10–220
+// chars. Validate the SAME composed string order.service snapshots into
+// OrderAddress.address so a too-short address is rejected at save time,
+// not discovered at booking time.
+const MIN_ADDRESS_TEXT_LENGTH = 10;
+const MAX_ADDRESS_TEXT_LENGTH = 220;
+
+export function composedAddressText(parts: {
+  addressLine1?: string | null;
+  addressLine2?: string | null;
+  landmark?: string | null;
+}): string {
+  return [parts.addressLine1, parts.addressLine2, parts.landmark]
+    .map((s) => (s ?? "").trim())
+    .filter(Boolean)
+    .join(", ");
+}
+
+export function assertAddressComplete(parts: {
+  addressLine1?: string | null;
+  addressLine2?: string | null;
+  landmark?: string | null;
+}) {
+  const text = composedAddressText(parts);
+  if (text.length < MIN_ADDRESS_TEXT_LENGTH || text.length > MAX_ADDRESS_TEXT_LENGTH) {
+    const error = new Error(
+      `Delivery address must be ${MIN_ADDRESS_TEXT_LENGTH}-${MAX_ADDRESS_TEXT_LENGTH} characters including house, road and area details`,
+    );
+    (error as any).statusCode = 400;
+    throw error;
+  }
+}
 
 interface CreateAddressInput {
   userId: string;
@@ -42,6 +87,9 @@ export class UserAddressService {
   private readonly MAX_ADDRESSES = 5;
 
   async createAddress(data: CreateAddressInput) {
+    data.phone = normalizeAddressPhone(data.phone);
+    assertAddressComplete(data);
+
     // Verify user exists
     const user = await prisma.user.findUnique({
       where: { id: data.userId },
@@ -168,6 +216,8 @@ export class UserAddressService {
   }
 
   async updateAddress(id: string, userId: string, data: UpdateAddressInput) {
+    if (data.phone !== undefined) data.phone = normalizeAddressPhone(data.phone);
+
     const existing = await prisma.userAddress.findUnique({
       where: { id },
     });
@@ -184,6 +234,14 @@ export class UserAddressService {
       (error as any).statusCode = 403;
       throw error;
     }
+
+    // Partial updates still must yield a courier-bookable address — validate
+    // the merged result, not just the fields present in this request.
+    assertAddressComplete({
+      addressLine1: data.addressLine1 ?? existing.addressLine1,
+      addressLine2: data.addressLine2 ?? existing.addressLine2,
+      landmark: data.landmark ?? existing.landmark,
+    });
 
     // Verify location if being updated
     if (data.locationId) {

@@ -27,7 +27,7 @@ export function createVendorCampaignController(service: VendorCampaignService) {
   return {
     listCampaigns: handle(async (req, res) => {
       const result = await service.listCampaigns(vendorOf(req), parse(vendorListCampaignsQuery, req.query));
-      res.json({ success: true, data: result.items, earliestEndAt: result.earliestEndAt, pagination: result.pagination });
+      res.json({ success: true, data: result.items, stats: result.stats, earliestEndAt: result.earliestEndAt, pagination: result.pagination });
     }),
     getCampaign: handle(async (req, res) => {
       const result = await service.getCampaign(vendorOf(req), req.params.id, parse(vendorCampaignDetailQuery, req.query));
@@ -40,7 +40,7 @@ export function createVendorCampaignController(service: VendorCampaignService) {
     }),
     listRegistrations: handle(async (req, res) => {
       const result = await service.listMyRegistrations(vendorOf(req), parse(vendorListRegistrationsQuery, req.query));
-      res.json({ success: true, data: result.items, pagination: result.pagination });
+      res.json({ success: true, data: result.items, stats: result.stats, pagination: result.pagination });
     }),
     editRegistration: handle(async (req, res) => {
       const patch = parse(vendorEditRegistrationSchema, req.body);

@@ -253,6 +253,13 @@ router.patch(
   ...adminOnly,
   vendorController.updateDocumentStatus
 );
+// Vendor self-service: expiry date for time-boxed document types only.
+// Placed before the generic "/:id/…" handlers; ownVendor() scopes :id.
+router.patch(
+  "/:id/documents/:documentId/expiry",
+  ...ownVendor(),
+  vendorController.updateDocumentExpiry
+);
 router.delete(
   '/documents/:documentId', authorizeRoles("ADMIN", "VENDOR"),
   vendorController.deleteDocument

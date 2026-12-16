@@ -1,5 +1,6 @@
 import { PrismaClient, Gender } from '@prisma/client';
 import * as verificationService from './verification.service.ts';
+import { normalizeBdPhone } from '../lib/phone.ts';
 import {
   uploadUserAvatar,
   updateUserAvatar,
@@ -209,6 +210,13 @@ export class CustomerProfileService {
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new Error('User not found');
 
+    // Canonical BD mobile (01XXXXXXXXX) — uniqueness is checked against the
+    // stored canonical form, and the OTP is sent for that same number.
+    const canonicalPhone = normalizeBdPhone(newPhone);
+    if (!canonicalPhone) {
+      throw new Error('Please enter a valid Bangladeshi mobile number (01XXXXXXXXX)');
+    }
+
     if (user.phone && user.isVerified) {
       throw new Error(
         'Your phone number is already verified and cannot be changed. Contact support if needed.',
@@ -216,17 +224,19 @@ export class CustomerProfileService {
     }
 
     const conflict = await prisma.user.findFirst({
-      where: { phone: newPhone, id: { not: userId } },
+      where: { phone: canonicalPhone, id: { not: userId } },
     });
     if (conflict) throw new Error('This phone number is already in use by another account');
 
-    await verificationService.sendOtp(newPhone);
+    await verificationService.sendOtp(canonicalPhone);
   }
 
   /**
    * Step 2 — verify OTP, update phone, mark verified.
    */
   async verifyPhoneChange(userId: string, newPhone: string, otp: string) {
+    // verifyOtp returns the canonical 01XXXXXXXXX form via the shared
+    // normalizer — User.phone is always stored canonical.
     const verifiedPhone = await verificationService.verifyOtp(newPhone, otp);
     if (!verifiedPhone) throw new Error('Invalid or expired OTP');
 

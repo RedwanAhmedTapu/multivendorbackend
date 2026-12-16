@@ -12,6 +12,7 @@
 //     on the next run, so renewing + re-verifying releases the store.
 
 import { prismaDirect } from "../../config/prisma.ts";
+import { emitNotificationFields } from "../../lib/notify.ts";
 import { documentRequiresExpiry, VENDOR_DOCUMENT_TYPES } from "../../constants/vendor-documents.ts";
 import {
   daysUntilExpiry,
@@ -149,6 +150,21 @@ export function createKycSweepService(deps: KycSweepDeps = {}) {
             actionUrl: "/vendor-dashboard/profile?tab=documents",
           })),
         });
+        // createMany returns no rows — push one socket event per reminder so
+        // connected vendors see the alert without waiting for a refetch.
+        for (const reminder of reminders) {
+          emitNotificationFields(
+            { targetType: "VENDOR", targetId: vendor.id },
+            {
+              type: "SYSTEM",
+              title: `${reminder.label} expiring soon`,
+              message:
+                `Your ${reminder.label} expires on ${isoDay(reminder.expiresAt)} ` +
+                `(${Math.max(0, reminder.days)} day(s) left). Renew it before expiry to keep your store active.`,
+              actionUrl: "/vendor-dashboard/profile?tab=documents",
+            },
+          );
+        }
       }
       if (restrictionUpdate) {
         await tx.vendor.update({ where: { id: vendor.id }, data: restrictionUpdate });

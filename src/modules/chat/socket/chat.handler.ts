@@ -64,6 +64,21 @@ export function initChatSocket(io: Server) {
   });
 
   io.on("connection", (socket: Socket) => {
+    // Notification inbox rooms — derived ONLY from the authenticated identity
+    // (socket.data.user, set by chatSocketAuth). The audience mirrors
+    // notificationAudience() in notification.controller.ts: VENDOR owners get
+    // the VENDOR room, employees the EMPLOYEE room, everyone else (ADMIN,
+    // CUSTOMER) the USER room keyed by the user-table id (rawId).
+    const u = socket.data?.user as
+      | { role?: string; rawId?: string; vendorId?: string | null; employeeId?: string | null }
+      | undefined;
+    if (u) {
+      const role = u.role?.toUpperCase();
+      if (role === "VENDOR" && u.vendorId) socket.join(`notify:VENDOR:${u.vendorId}`);
+      else if (role === "EMPLOYEE" && u.employeeId) socket.join(`notify:EMPLOYEE:${u.employeeId}`);
+      else if (u.rawId) socket.join(`notify:USER:${u.rawId}`);
+    }
+
     // Phase 0: the personal/inbox room is derived from the authenticated
     // identity — a client can no longer name another participant's room.
     socket.on("chat:join", async (data: ChatJoinPayload, ack?: Ack) => {

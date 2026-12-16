@@ -15,6 +15,7 @@
 // client (regenerated after the migrations); tests pass a fake.
 
 import { Decimal } from "@prisma/client/runtime/library";
+import { recordNotification } from "../../lib/notify.ts";
 import { effectivePrice } from "../shared/pricing.ts";
 import {
   campaignPhase,
@@ -131,10 +132,11 @@ export interface ProgrammeInput {
   minDiscountPercent: number;
   minStock: number;
   maxProductsPerVendor?: number | null;
+  priority?: number;
   categoryIds: string[];
 }
 
-export const PAGE_SELECT = { id: true, title: true, slug: true, status: true, heroImage: true, startDate: true, endDate: true } as const;
+export const PAGE_SELECT = { id: true, title: true, slug: true, status: true, heroImage: true, startDate: true, endDate: true, updatedAt: true } as const;
 
 /** The category followed by its ancestors (bounded, cycle-safe). */
 export async function categoryChainOf(tx: MarketingDb, categoryId: string | null) {
@@ -209,18 +211,41 @@ export function createCampaignService(db: MarketingDb, deps: { now?: () => Date 
 
   // ── pages (list for staff + programme badges for the admin list) ─────────
 
-  async function listCampaignPages(q: { search?: string; page?: number; limit?: number }) {
-    const where: Args = {};
-    if (q.search?.trim()) where.OR = [{ title: { contains: q.search.trim(), mode: "insensitive" } }, { slug: { contains: q.search.trim(), mode: "insensitive" } }];
+  async function listCampaignPages(q: { search?: string; status?: string; page?: number; limit?: number }) {
+    const searchWhere: Args = {};
+    if (q.search?.trim()) searchWhere.OR = [{ title: { contains: q.search.trim(), mode: "insensitive" } }, { slug: { contains: q.search.trim(), mode: "insensitive" } }];
+    const where: Args = { ...searchWhere };
+    if (q.status) where.status = q.status;
     const { skip, take, page, limit } = pageArgs(q.page, q.limit ?? 100);
     const [rows, total] = await Promise.all([
-      db.campaignPage.findMany({ where, orderBy: { updatedAt: "desc" }, skip, take, select: { ...PAGE_SELECT, marketingCampaign: { select: { id: true, status: true } } } }),
+      db.campaignPage.findMany({
+        where,
+        orderBy: { updatedAt: "desc" },
+        skip,
+        take,
+        select: { ...PAGE_SELECT, marketingCampaign: { select: { id: true, status: true } }, _count: { select: { components: true } } },
+      }),
       db.campaignPage.count({ where }),
     ]);
+    // KPI strip covers the whole search-filtered set, not just this page.
+    const [statusCounts, pendingReviews] = await Promise.all([
+      db.campaignPage.groupBy({ by: ["status"], where: searchWhere, _count: { _all: true } }),
+      db.campaignRegistration.count({ where: { status: "PENDING", campaign: { campaignPage: searchWhere } } }),
+    ]);
+    const stats = {
+      total: statusCounts.reduce((n, s) => n + s._count._all, 0),
+      PUBLISHED: 0,
+      DRAFT: 0,
+      SCHEDULED: 0,
+      ARCHIVED: 0,
+      pendingReviews,
+    } as Record<string, number>;
+    for (const s of statusCounts) stats[s.status] = s._count._all;
     const counts = await countsFor(db, rows.filter((r) => r.marketingCampaign).map((r) => r.marketingCampaign.id));
     return {
       items: rows.map(({ marketingCampaign, ...p }) => ({ ...p, programme: marketingCampaign ? { ...marketingCampaign, counts: counts.get(marketingCampaign.id) } : null })),
       pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      stats,
     };
   }
 
@@ -255,6 +280,7 @@ export function createCampaignService(db: MarketingDb, deps: { now?: () => Date 
           minDiscountPercent: new Decimal(input.minDiscountPercent),
           minStock: input.minStock,
           maxProductsPerVendor: input.maxProductsPerVendor ?? null,
+          priority: input.priority ?? 0,
           createdById: actor.userId,
           status: "DRAFT",
           categories: { create: categoryIds.map((categoryId) => ({ categoryId })) },
@@ -334,6 +360,7 @@ export function createCampaignService(db: MarketingDb, deps: { now?: () => Date 
       if (patch.minDiscountPercent !== undefined) data.minDiscountPercent = new Decimal(patch.minDiscountPercent);
       if (patch.minStock !== undefined) data.minStock = patch.minStock;
       if (patch.maxProductsPerVendor !== undefined) data.maxProductsPerVendor = patch.maxProductsPerVendor;
+      if (patch.priority !== undefined) data.priority = patch.priority;
 
       // Conditional claim: no concurrent status change slipped in.
       const claimed = await tx.marketingCampaign.updateMany({ where: { id, status: before.status }, data });
@@ -375,7 +402,7 @@ export function createCampaignService(db: MarketingDb, deps: { now?: () => Date 
       await audit(tx, actor, AUDIT.cancel, "MarketingCampaign", id, before, { ...after, reason: why });
       const vendors = await tx.campaignRegistration.groupBy({ by: ["vendorId"], where: { campaignId: id } });
       for (const v of vendors) {
-        await tx.notification.create({
+        await recordNotification(tx, {
           data: { type: "PROMOTION", title: "Campaign cancelled", message: `"${before.campaignPage.title}" was cancelled. Reason: ${why}`, targetType: "VENDOR", targetId: v.vendorId },
         });
       }
@@ -423,7 +450,7 @@ export function createCampaignService(db: MarketingDb, deps: { now?: () => Date 
         await audit(tx, actor, AUDIT.extend, "CampaignPage", pageId, { endDate: extendedFrom }, { endDate: updated.endDate, programmeId: programme.id });
         const vendors = await tx.campaignRegistration.groupBy({ by: ["vendorId"], where: { campaignId: programme.id, status: { in: ["PENDING", "APPROVED"] } } });
         for (const v of vendors) {
-          await tx.notification.create({
+          await recordNotification(tx, {
             data: {
               type: "PROMOTION",
               title: "Campaign extended",
@@ -521,7 +548,7 @@ export function createCampaignService(db: MarketingDb, deps: { now?: () => Date 
     if (claimed.count === 0) throw new MarketingError(409, "The registration was reviewed by someone else");
     const { campaign, variant, product, vendor, ...before } = reg;
     await audit(tx, actor, AUDIT.approve, "CampaignRegistration", reg.id, before, { ...before, status: "APPROVED", reviewedById: actor.userId, reviewedAt: at });
-    await tx.notification.create({
+    await recordNotification(tx, {
       data: { type: "PROMOTION", title: "Campaign product approved", message: `"${product.name}" was approved for "${campaign.campaignPage.title}".`, targetType: "VENDOR", targetId: reg.vendorId, productId: reg.productId },
     });
     return { id: reg.id, status: "APPROVED" as const };
@@ -542,7 +569,7 @@ export function createCampaignService(db: MarketingDb, deps: { now?: () => Date 
     if (claimed.count === 0) throw new MarketingError(409, "The registration was reviewed by someone else");
     const { campaign, product, ...before } = reg;
     await audit(tx, actor, AUDIT.reject, "CampaignRegistration", reg.id, before, { ...before, status: "REJECTED", rejectionReason: why, reviewedById: actor.userId, reviewedAt: at });
-    await tx.notification.create({
+    await recordNotification(tx, {
       data: { type: "PROMOTION", title: "Campaign product rejected", message: `"${product.name}" was not accepted for "${campaign.campaignPage.title}". Reason: ${why}`, targetType: "VENDOR", targetId: reg.vendorId, productId: reg.productId },
     });
     return { id: reg.id, status: "REJECTED" as const };

@@ -22,6 +22,7 @@
 
 import { randomInt, randomUUID } from "node:crypto";
 import { prisma, prismaDirect } from "../../config/prisma.ts";
+import { recordNotification } from "../../lib/notify.ts";
 import { paymentGatewayService } from "../../services/payment-gateway.service.ts";
 import { paymentService, sslcommerzValidationMismatch } from "../../services/payment.service.ts";
 import { epsService } from "../../services/eps.service.ts";
@@ -1396,7 +1397,7 @@ export function createSubscriptionService(deps: { db?: SubsDb; txDb?: SubsDb; no
   // ─── jobs ────────────────────────────────────────────────────────────────
 
   async function notifyVendor(tx: SubsDb, vendorId: string, title: string, message: string) {
-    await tx.notification.create({ data: { type: "SYSTEM", title, message, targetType: "VENDOR", targetId: vendorId, actionUrl: "/vendor-dashboard/subscription" } });
+    await recordNotification(tx, { data: { type: "SYSTEM", title, message, targetType: "VENDOR", targetId: vendorId, actionUrl: "/vendor-dashboard/subscription" } });
   }
 
   /** ACTIVE rows past end + grace → EXPIRED (event row). Access never waits for this: it reads the dates. */

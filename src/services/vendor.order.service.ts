@@ -1,4 +1,5 @@
 import { prisma } from "../config/prisma.ts";
+import { recordNotification } from "../lib/notify.ts";
 import type { OrderStatus, CourierShipmentKind } from "@prisma/client";
 import { Decimal } from "@prisma/client/runtime/library";
 import courierService, { BOOKING_PENDING } from "./courier.service.ts";
@@ -629,7 +630,7 @@ export const VendorOrderService = {
       });
     });
 
-    await prisma.notification.create({
+    await recordNotification(prisma, {
       data: {
         type: "ORDER",
         title: `Order ${newStatus}`,
@@ -820,12 +821,32 @@ export const VendorOrderService = {
     // sent, response lost) must be reconciled before anything ships —
     // it is never blindly re-booked and its stock is never dispatched on
     // an unconfirmed consignment. Such rows have no tracking id yet.
+    //
+    // Exception: an intent still in BOOKING_PENDING was never claimed —
+    // createCourierOrderForVendor's atomic claim is the gate in front of
+    // every provider call, so BOOKING_PENDING proves the courier API was
+    // never contacted for it. It is safe to resume under its own merchant
+    // reference instead of blocking the warehouse forever.
+    const resumableIntentByWarehouse = new Map<
+      string,
+      (typeof vendorOrder.courierOrders)[number]
+    >();
     for (const [whId, co] of existingByWarehouse) {
-      if (groups.has(whId) && !co.courierTrackingId) {
+      if (!groups.has(whId) || co.courierTrackingId) continue;
+      // courierStatus is the authoritative proof of contact: BOOKING_PENDING
+      // is only the initial intent state and is overwritten by the atomic
+      // claim marker before any provider HTTP call — no code path ever writes
+      // it back. A row still carrying it was never sent to a courier, even if
+      // its lifecycle status is inconsistent (e.g. a seeded fixture marked
+      // DELIVERED). The claim's own where-clause still requires
+      // status = PENDING_PICKUP, which the resume refresh restores.
+      const neverSent = co.courierStatus === BOOKING_PENDING;
+      if (!neverSent) {
         throw new Error(
           `Courier booking outcome unknown for warehouse ${whId} (booking …${co.id.slice(-12)}) — reconciliation with the courier provider is required before mark-for-delivery can proceed; no second consignment will be created for it`,
         );
       }
+      resumableIntentByWarehouse.set(whId, co);
     }
 
     // ── Step 2: COD split (pro-rata across NEW bookings only) ─────────
@@ -843,7 +864,8 @@ export const VendorOrderService = {
       : new Decimal(0);
 
     const warehousesNeedingBooking = [...groups.keys()].filter(
-      (whId) => !existingByWarehouse.has(whId),
+      (whId) =>
+        !existingByWarehouse.has(whId) || resumableIntentByWarehouse.has(whId),
     );
 
     const codFor = new Map<string, Decimal>();
@@ -923,11 +945,14 @@ export const VendorOrderService = {
       warehouseId: string;
       groupItems: GroupItem[];
       failedWarehouseIds: string[];
+      /** A never-claimed BOOKING_PENDING intent to resume instead of creating a new one. */
+      resumeIntent?: (typeof vendorOrder.courierOrders)[number] | null;
     };
     const pending: PendingGroup[] = warehousesNeedingBooking.map((whId) => ({
       warehouseId: whId,
       groupItems: groups.get(whId)!,
       failedWarehouseIds: [],
+      resumeIntent: resumableIntentByWarehouse.get(whId) ?? null,
     }));
 
     // codFor was computed once against the *original* warehouse groups.
@@ -947,7 +972,7 @@ export const VendorOrderService = {
     try {
       while (pending.length > 0) {
         const current = pending.shift()!;
-        const { warehouseId, groupItems, failedWarehouseIds } = current;
+        const { warehouseId, groupItems, failedWarehouseIds, resumeIntent } = current;
 
         const warehouse = await prisma.vendorWarehouse.findFirst({
           where: { id: warehouseId, vendorId },
@@ -1037,6 +1062,9 @@ export const VendorOrderService = {
                 warehouseId,
                 shipmentKind: "REGULAR",
                 status: { in: HOLDING_STATUSES as any },
+                // A resumed intent holds these same units itself — exclude it
+                // so the guard only sees OTHER live consignments.
+                ...(resumeIntent ? { id: { not: resumeIntent.id } } : {}),
               },
             },
             select: { orderItemId: true, quantity: true, dispatchedQty: true },
@@ -1052,9 +1080,57 @@ export const VendorOrderService = {
             const held = heldByItem.get(gi.item.id) ?? 0;
             if (held > 0) {
               throw new Error(
-                `Cannot book consignment ${consignmentNo} for vendor order ${vendorOrderId}: ${held} unit(s) of item ${gi.item.id} are already held by a live consignment at warehouse ${warehouseId} — resolve that consignment first`,
+                `Cannot book consignment ${resumeIntent?.consignmentNo ?? consignmentNo} for vendor order ${vendorOrderId}: ${held} unit(s) of item ${gi.item.id} are already held by a live consignment at warehouse ${warehouseId} — resolve that consignment first`,
               );
             }
+          }
+
+          if (resumeIntent) {
+            // Resume a never-claimed BOOKING_PENDING intent: the provider was
+            // never contacted, so its shipment fields are refreshed to the
+            // current order data and it is re-booked under the deterministic
+            // merchant reference. The atomic claim inside
+            // createCourierOrderForVendor still requires courierStatus ===
+            // BOOKING_PENDING, so a concurrent claim loses safely.
+            await tx.courierOrderItem.deleteMany({
+              where: { courierOrderId: resumeIntent.id },
+            });
+            await tx.courierOrder.update({
+              where: { id: resumeIntent.id },
+              data: {
+                // Normalize lifecycle status: a never-claimed intent may carry
+                // an inconsistent status (fixture/corrupt row). The claim in
+                // createCourierOrderForVendor requires PENDING_PICKUP.
+                status: "PENDING_PICKUP",
+                courierProviderId: selectedCourier.courierProviderId,
+                merchantReference,
+                pickupStoreId: selectedCourier.pricing.pickupStoreId ?? null,
+                recipientName: orderAddress.receiverFullName,
+                recipientPhone: orderAddress.phone,
+                recipientAddress: orderAddress.address,
+                deliveryLocationId: orderAddress.locationId,
+                itemDescription: itemDesc,
+                itemQuantity: totalQty,
+                itemWeight: totalWeight,
+                specialInstruction: specialInstruction ?? null,
+                codAmount: codForWarehouse(warehouseId, groupItems).toNumber(),
+                deliveryCharge: 0,
+                codCharge: 0,
+                totalCharge: 0,
+                deliveryType: "STANDARD",
+                lastStatusUpdate: new Date(),
+              },
+            });
+            await tx.courierOrderItem.createMany({
+              data: groupItems.map((gi) => ({
+                courierOrderId: resumeIntent.id,
+                orderItemId: gi.item.id,
+                quantity: gi.quantity,
+              })),
+            });
+            await setCourierOrderEnvironment(tx, resumeIntent.id, activeEnvironment);
+            intentId = resumeIntent.id;
+            return;
           }
 
           const intent = await tx.courierOrder.create({
@@ -1232,6 +1308,9 @@ export const VendorOrderService = {
             );
           }
 
+          // The failed intent was cancelled by the booking service — it must
+          // not be dispatched later via the existingByWarehouse resume path.
+          existingByWarehouse.delete(warehouseId);
           for (const [whId, items] of movedByWarehouse) {
             const existingPending = pending.find((p) => p.warehouseId === whId);
             if (existingPending) {
@@ -1251,6 +1330,10 @@ export const VendorOrderService = {
             `Courier booking failed for warehouse ${warehouseId}`,
           );
         newlyCreated.push({ courierResult, warehouseId, groupItems });
+        // A resumed intent is now a confirmed booking carried by
+        // newlyCreated — drop it from the pre-existing map so Step 4 does
+        // not dispatch the same stock twice.
+        if (resumeIntent) existingByWarehouse.delete(warehouseId);
       }
     } catch (err) {
       // 1C-13: booking-intent rows are finalized by the outcome handler in
@@ -1416,7 +1499,7 @@ export const VendorOrderService = {
     // Notify only for the shipments booked in THIS call (avoid re-notifying
     // for warehouses that were already booked in a previous attempt).
     for (const c of newlyCreated) {
-      await prisma.notification.create({
+      await recordNotification(prisma, {
         data: {
           type: "COURIER",
           title: "Courier Pickup Requested",
@@ -1513,7 +1596,7 @@ export const VendorOrderService = {
     });
 
     if (vendorOrder.order.userId) {
-      await prisma.notification.create({
+      await recordNotification(prisma, {
         data: {
           type: "ORDER",
           title: "Order Confirmed",

@@ -22,6 +22,7 @@
 import { Prisma } from "@prisma/client";
 import { randomInt } from "node:crypto";
 import { prisma, prismaDirect } from "../config/prisma.ts";
+import { recordNotification } from "../lib/notify.ts";
 import { AppError } from "../middlewares/error.middleware.ts";
 import {
   POS_POLICY_KEYS,
@@ -32,6 +33,7 @@ import {
   sameAmount,
   validatePolicyInput,
   type Entitlement,
+  type EntitlementState,
   type PosPolicy,
 } from "../modules/pos-subscription/entitlement.ts";
 import { paymentGatewayService } from "./payment-gateway.service.ts";
@@ -72,6 +74,55 @@ function snapshot(s: { status?: string; source?: string; expiresAt?: Date | null
 // Small in-process cache: the policy is read on every POS request.
 let policyCache: { at: number; value: PosPolicy } | null = null;
 const POLICY_TTL_MS = 30_000;
+
+/** The unified plan's "pos" decision, as requirePosEntitlement sees it. */
+interface PlanAccess {
+  unified: boolean;
+  granted: boolean;
+  monitor: boolean;
+  state: string;
+  expiresAt: string | null;
+  graceEndsAt: string | null;
+  daysLeft: number | null;
+}
+
+const PLAN_STATE_MAP: Record<string, EntitlementState> = {
+  ACTIVE: "ACTIVE",
+  GRACE: "GRACE",
+  EXPIRED: "EXPIRED",
+  SUSPENDED: "SUSPENDED",
+  CANCELLED: "CANCELLED",
+};
+
+/**
+ * Merge the legacy PosSubscription entitlement with the unified plan's "pos"
+ * decision, in the SAME precedence requirePosEntitlement enforces:
+ *   1. monitor mode → everything allowed;
+ *   2. a unified plan (package + non-NONE state) decides alone — a leftover
+ *      legacy row can never outlive the plan;
+ *   3. otherwise a plan/offer granting "pos" opens the POS unless the legacy
+ *      subscription is explicitly suspended.
+ */
+function mergePosAccess(legacy: Entitlement, plan: PlanAccess | null): { entitlement: Entitlement; viaPlan: boolean } {
+  if (plan?.monitor) return { entitlement: { ...legacy, canOperate: true }, viaPlan: true };
+  if (plan?.unified) {
+    const canOperate = plan.granted === true;
+    return {
+      entitlement: {
+        state: PLAN_STATE_MAP[plan.state] ?? "NONE",
+        canOperate,
+        expiresAt: plan.expiresAt ?? legacy.expiresAt,
+        graceEndsAt: plan.graceEndsAt ?? legacy.graceEndsAt,
+        daysLeft: canOperate ? (plan.daysLeft ?? legacy.daysLeft) : null,
+      },
+      viaPlan: true,
+    };
+  }
+  if (plan?.granted && legacy.state !== "SUSPENDED") {
+    return { entitlement: { ...legacy, canOperate: true }, viaPlan: true };
+  }
+  return { entitlement: legacy, viaPlan: false };
+}
 
 export class PosSubscriptionService {
   // ─── policy ──────────────────────────────────────────────────────────────
@@ -129,9 +180,14 @@ export class PosSubscriptionService {
       }),
       this.getPolicy(),
     ]);
-    const entitlement = evaluateEntitlement(sub, now, policy.graceDays);
+    const legacy = evaluateEntitlement(sub, now, policy.graceDays);
+    const plan = await this.unifiedPosAccess(vendorId);
+    const { entitlement, viaPlan } = mergePosAccess(legacy, plan);
     return {
       entitlement,
+      /** True when access comes from the FinixMart plan (or a plan offer),
+       *  not a legacy PosSubscription row. */
+      viaPlan,
       enforcement: enforcementMode(),
       subscription: sub
         ? {
@@ -146,6 +202,32 @@ export class PosSubscriptionService {
         : null,
       graceDays: policy.graceDays,
     };
+  }
+
+  /**
+   * The unified plan's "pos" decision — same inputs requirePosEntitlement
+   * uses, so the status the UI reads can never disagree with the gate the
+   * API enforces. Never throws: any failure leaves the legacy decision in
+   * charge (the middleware does the same).
+   */
+  private async unifiedPosAccess(vendorId: string) {
+    try {
+      const { subscriptionService } = await import("../modules/subscriptions/subscription.service.ts");
+      const ent = await subscriptionService().entitlementFor(vendorId, "pos");
+      const evaluation = (ent as { subscription?: { state?: string; packageId?: string | null; expiresAt?: string | null; graceEndsAt?: string | null; daysLeft?: number | null } }).subscription;
+      const unified = !!evaluation?.packageId && !!evaluation?.state && evaluation.state !== "NONE";
+      return {
+        unified,
+        granted: (ent as { granted?: boolean }).granted === true,
+        monitor: (ent as { monitor?: boolean }).monitor === true,
+        state: evaluation?.state ?? "NONE",
+        expiresAt: evaluation?.expiresAt ?? null,
+        graceEndsAt: evaluation?.graceEndsAt ?? null,
+        daysLeft: evaluation?.daysLeft ?? null,
+      };
+    } catch {
+      return null;
+    }
   }
 
   // ─── one-time trial (called INSIDE the vendor approval transactions) ─────
@@ -781,7 +863,7 @@ export class PosSubscriptionService {
       });
       if (claimed.count !== 1) continue;
       const left = Math.max(1, Math.ceil((s.expiresAt.getTime() - now.getTime()) / 86_400_000));
-      await prisma.notification.create({
+      await recordNotification(prisma, {
         data: {
           type: "SYSTEM",
           title: "POS subscription ending soon",

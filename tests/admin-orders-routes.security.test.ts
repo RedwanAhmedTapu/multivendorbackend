@@ -46,6 +46,7 @@ const ROUTES: [string, string][] = [
   ["post", "/:id/refund"],
   ["patch", "/refunds/:refundId/approve"],
   ["patch", "/refunds/:refundId/reject"],
+  ["post", "/refunds/:refundId/process"],
   ["post", "/courier-webhook-test/:courierOrderId"],
   ["post", "/seed-platform-coa"],
   ["post", "/seed-vendor-coa/:vendorId"],
@@ -160,7 +161,7 @@ function expected(who: Who, path: string): string {
 
 // ── inventory and ordering ──────────────────────────────────────────────────
 
-test("exactly the 23 known routes are mounted", () => {
+test("exactly the 24 known routes are mounted", () => {
   const mounted = stack()
     .filter((l) => l.route)
     .flatMap((l) => Object.keys(l.route.methods).map((m) => `${m} ${l.route.path}`))

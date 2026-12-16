@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
-import courierService from '../services/courier.service.ts';
+import courierService, { CredentialInUseError } from '../services/courier.service.ts';
 import warehouseCourierPickupService, {
   PickupMappingError,
   type PickupActor,
@@ -11,6 +11,7 @@ import { sanitizeCourierError } from '../lib/courier/redact.ts';
 // applies it. See src/lib/courier/credentials.ts.
 import { sanitizeCredential, sanitizeCredentials } from '../lib/courier/credentials.ts';
 import { withProviderPriority } from '../modules/courier/rate-limit/rate-limit.service.ts';
+import { uploadToR2Admin, generateFileKey } from '../lib/r2-admin-config.ts';
 // The admin environment comes only from the shared UI switch; every credential
 // request names it and the stored row must belong to it.
 import {
@@ -24,6 +25,14 @@ const prisma = new PrismaClient();
 /** Maps the environment errors to their 400/409 contract; everything else
  *  keeps the existing sanitized error path. */
 function handleCredentialError(error: any, res: Response, next: NextFunction) {
+  if (error instanceof CredentialInUseError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+      blockingOrders: error.blockingOrders,
+    });
+  }
   if (error instanceof EnvironmentRequiredError || error instanceof EnvironmentMismatchError) {
     return res.status(error.statusCode).json({
       success: false,
@@ -375,6 +384,46 @@ export class CourierController {
       res.status(200).json({
         success: true,
         message: 'Courier provider deleted successfully',
+      });
+    } catch (error: any) {
+      next(sanitizeCourierError(error));
+    }
+  }
+
+  /**
+   * Upload a courier provider logo (PNG/JPG/WebP, max 1MB).
+   * POST /api/courier/admin/providers/logo
+   * Returns the R2 key — store it on the provider's `logo` field via
+   * create/update provider. The public URL is resolved on the read side.
+   */
+  async uploadProviderLogo(req: Request, res: Response, next: NextFunction) {
+    try {
+      const file = (req as any).file as Express.Multer.File | undefined;
+      if (!file) {
+        return res.status(400).json({ success: false, message: 'No file uploaded' });
+      }
+      const allowed = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
+      if (!allowed.includes(file.mimetype)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Only PNG, JPG/JPEG and WebP images are allowed',
+        });
+      }
+      if (file.size > 1024 * 1024) {
+        return res.status(400).json({ success: false, message: 'Logo must be 1MB or smaller' });
+      }
+
+      const key = generateFileKey('courier', file.originalname);
+      const { key: savedKey } = await uploadToR2Admin({
+        file: file.buffer,
+        key,
+        contentType: file.mimetype,
+      });
+
+      res.status(200).json({
+        success: true,
+        message: 'Logo uploaded successfully',
+        data: { key: savedKey },
       });
     } catch (error: any) {
       next(sanitizeCourierError(error));

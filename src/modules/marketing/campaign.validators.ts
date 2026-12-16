@@ -13,6 +13,9 @@ const programmeFields = {
   minDiscountPercent: percent,
   minStock: z.coerce.number().int().min(0).max(1_000_000),
   maxProductsPerVendor: z.coerce.number().int().min(1).max(10_000).nullable().optional(),
+  /// Admin-controlled programme ordering; higher priority wins checkout price
+  /// precedence and serves first in vendor listings.
+  priority: z.coerce.number().int().min(-10_000).max(10_000).optional(),
   categoryIds: z.array(id).max(500).default([]),
 };
 
@@ -42,6 +45,7 @@ export const bulkReviewSchema = z
 
 export const listPagesQuery = z.object({
   search: z.string().trim().max(150).optional(),
+  status: z.enum(["DRAFT", "PUBLISHED", "ARCHIVED", "SCHEDULED"]).optional(),
   page: z.coerce.number().int().min(1).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
@@ -64,6 +68,7 @@ const campaignPrice = z
 const committedStock = z.coerce.number().int().min(1).max(1_000_000);
 
 export const vendorListCampaignsQuery = z.object({
+  search: z.string().trim().max(100).optional(),
   page: z.coerce.number().int().min(1).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
@@ -88,6 +93,8 @@ export const vendorWithdrawSchema = z.strictObject({ reason: z.string().trim().m
 export const vendorListRegistrationsQuery = z.object({
   status: z.enum(["PENDING", "APPROVED", "REJECTED", "WITHDRAWN"]).optional(),
   campaignId: id.optional(),
+  search: z.string().trim().max(100).optional(),
+  sort: z.enum(["newest", "oldest", "price_asc", "price_desc", "title_asc", "title_desc"]).optional(),
   page: z.coerce.number().int().min(1).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });

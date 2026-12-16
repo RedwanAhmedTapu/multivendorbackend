@@ -3,6 +3,7 @@ import { prisma } from "../../../../config/prisma.ts";
 import { generateAndSaveProductSEO } from "../../utils/seo.util.ts";
 import { invalidateProductCache } from "../../../../config/cache.ts";
 import { AppError } from "../../utils/response.ts";
+import { notifyVendorAudience } from "../../../../lib/notify.ts";
 
 /**
  * APPROVE — the single place SEO gets auto-generated. Per the brief:
@@ -56,6 +57,17 @@ export async function approveProduct(productId: string, adminId: string) {
 
   await invalidateProductCache({ productId, slug: updated.slug, vendorId: updated.vendorId });
 
+  // Post-commit: vendor owner + product-management staff.
+  notifyVendorAudience(updated.vendorId, {
+    type: "PRODUCT",
+    title: "Product approved",
+    message: `Your product "${product.name}" has been approved and is now live.`,
+    actionUrl: "/vendor-dashboard/products/product-manage",
+    productId,
+    dedupeKey: `product-approved:${productId}`,
+    dedupeWindowMs: null,
+  }).catch((err) => console.error("product-approved notification failed:", err));
+
   return updated;
 }
 
@@ -83,10 +95,28 @@ export async function rejectProduct(productId: string, adminId: string, reason: 
   });
 
   await invalidateProductCache({ productId, slug: product.slug, vendorId: product.vendorId });
+
+  notifyVendorAudience(product.vendorId, {
+    type: "PRODUCT",
+    title: "Product rejected",
+    message: `Your product "${product.name}" was rejected. Reason: ${reason}`,
+    actionUrl: "/vendor-dashboard/products/product-manage",
+    productId,
+    dedupeKey: `product-rejected:${productId}:${reason}`,
+  }).catch((err) => console.error("product-rejected notification failed:", err));
+
   return updated;
 }
 
 export async function bulkApprove(productIds: string[], adminId: string) {
+  // Vendors touched by this batch — one notification per vendor, not per product.
+  const touched = await prisma.product.findMany({
+    where: { id: { in: productIds }, approvalStatus: "PENDING", isDeleted: false },
+    select: { vendorId: true },
+  });
+  const vendorCounts = new Map<string, number>();
+  for (const p of touched) vendorCounts.set(p.vendorId, (vendorCounts.get(p.vendorId) ?? 0) + 1);
+
   const result = await prisma.product.updateMany({
     where: { id: { in: productIds }, approvalStatus: "PENDING", isDeleted: false },
     data: { approvalStatus: "ACTIVE", approvedById: adminId },
@@ -95,6 +125,17 @@ export async function bulkApprove(productIds: string[], adminId: string) {
   await prisma.auditLog.create({
     data: { userId: adminId, action: "BULK_APPROVE", entity: "Product", entityId: "multiple", newData: { productIds, count: result.count } },
   });
+
+  // Post-commit: one "products approved" notice per affected vendor.
+  for (const [vendorId, count] of vendorCounts) {
+    notifyVendorAudience(vendorId, {
+      type: "PRODUCT",
+      title: `${count} product${count === 1 ? "" : "s"} approved`,
+      message: `${count} of your products were approved and are now live.`,
+      actionUrl: "/vendor-dashboard/products/product-manage",
+      dedupeKey: `bulk-approved:${vendorId}:${productIds.slice().sort().join(",")}`,
+    }).catch((err) => console.error("bulk-approved notification failed:", err));
+  }
 
   // Generate SEO for each newly-approved product. Done sequentially in
   // small chunks to avoid hammering the DB on large bulk-approve batches.
@@ -114,10 +155,27 @@ export async function bulkApprove(productIds: string[], adminId: string) {
 }
 
 export async function bulkReject(productIds: string[], adminId: string, reason?: string) {
+  const touched = await prisma.product.findMany({
+    where: { id: { in: productIds }, approvalStatus: "PENDING", isDeleted: false },
+    select: { vendorId: true },
+  });
+  const vendorCounts = new Map<string, number>();
+  for (const p of touched) vendorCounts.set(p.vendorId, (vendorCounts.get(p.vendorId) ?? 0) + 1);
+
   const result = await prisma.product.updateMany({
     where: { id: { in: productIds }, approvalStatus: "PENDING", isDeleted: false },
     data: { approvalStatus: "REJECTED", approvedById: adminId },
   });
+
+  for (const [vendorId, count] of vendorCounts) {
+    notifyVendorAudience(vendorId, {
+      type: "PRODUCT",
+      title: `${count} product${count === 1 ? "" : "s"} rejected`,
+      message: `${count} of your products were rejected.${reason ? ` Reason: ${reason}` : ""}`,
+      actionUrl: "/vendor-dashboard/products/product-manage",
+      dedupeKey: `bulk-rejected:${vendorId}:${productIds.slice().sort().join(",")}:${reason ?? ""}`,
+    }).catch((err) => console.error("bulk-rejected notification failed:", err));
+  }
 
   await prisma.auditLog.create({
     data: { userId: adminId, action: "BULK_REJECT", entity: "Product", entityId: "multiple", newData: { productIds, count: result.count, rejectionReason: reason } },

@@ -39,11 +39,25 @@ function assertLocalOnly(url) {
     parsed.hostname === "127.0.0.1" &&
     parsed.port === "55433" &&
     parsed.pathname === "/finixmart_local";
-  if (!ok) {
+  if (ok) return;
+  // Non-local targets are allowed ONLY through an explicit double opt-in:
+  //   SEED_DATABASE_URL=<url> SEED_ALLOW_REMOTE=1 node scripts/seed-bd-locations.mjs
+  // This keeps the default behaviour (local-only) unchanged while letting an
+  // approved run import the hierarchy into the application database.
+  const explicit =
+    process.env.SEED_DATABASE_URL &&
+    process.env.SEED_DATABASE_URL === url &&
+    process.env.SEED_ALLOW_REMOTE === "1";
+  if (!explicit) {
     throw new Error(
-      `Refusing to seed ${parsed.hostname}:${parsed.port}${parsed.pathname} — this script only writes to 127.0.0.1:55433/finixmart_local`,
+      `Refusing to seed ${parsed.hostname}:${parsed.port}${parsed.pathname} — ` +
+        `this script only writes to 127.0.0.1:55433/finixmart_local by default. ` +
+        `For an approved non-local import set SEED_DATABASE_URL to the target URL and SEED_ALLOW_REMOTE=1.`,
     );
   }
+  console.warn(
+    `WARNING: seeding NON-LOCAL database ${parsed.hostname}:${parsed.port}${parsed.pathname}`,
+  );
 }
 
 async function loadHierarchy() {

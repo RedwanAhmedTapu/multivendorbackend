@@ -20,6 +20,7 @@ import { ReviewSummaryService } from "./review-summary.service.ts";
 import { isPublicProduct } from "../../utils/filter-builder.util.ts";
 import { AppError } from "../../utils/response.ts";
 import { generateEan13Barcode } from "../../../../utils/barcode.ts";
+import { notifyAdmins } from "../../../../lib/notify.ts";
 import type {
   CreateProductInput,
   UpdateProductInput,
@@ -167,6 +168,16 @@ export const ProductCoreService = {
       return created;
     });
 
+    // New submission lands as PENDING — alert product-management staff.
+    notifyAdmins({
+      type: "PRODUCT",
+      title: "New product pending review",
+      message: `"${product.name}" was submitted for moderation.`,
+      actionUrl: "/admin-dashboard/products",
+      productId: product.id,
+      dedupeKey: `product-submitted:${product.id}`,
+    }, "productManagement").catch((err) => console.error("product-submitted notification failed:", err));
+
     return ProductRepository.findDetailById(product.id, { vendorId });
   },
 
@@ -281,6 +292,20 @@ export const ProductCoreService = {
         slug: updated.slug,
         vendorId: existing.vendorId,
       });
+    }
+
+    // An edit to a live product sends it back to PENDING — alert reviewers.
+    // (Brand-new products already notified on create; PENDING→PENDING edits
+    // would just repeat the same alert, so only ACTIVE→PENDING notifies.)
+    if (existing.approvalStatus === "ACTIVE") {
+      notifyAdmins({
+        type: "PRODUCT",
+        title: "Edited product pending re-approval",
+        message: `"${updated.name}" was edited and needs re-approval.`,
+        actionUrl: "/admin-dashboard/products",
+        productId,
+        dedupeKey: `product-resubmit:${productId}:${updated.updatedAt.getTime()}`,
+      }, "productManagement").catch((err) => console.error("product-resubmit notification failed:", err));
     }
 
     return ProductRepository.findDetailById(

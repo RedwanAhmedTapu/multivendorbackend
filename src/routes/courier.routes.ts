@@ -7,6 +7,7 @@ import { blockVendorEmployees, requireVendorScope } from '../middlewares/permiss
 import { verifyPathaoSignature, verifyRedxToken } from '../middlewares/webhook.middleware.ts';
 import { normalizePathaoWebhook, normalizeRedxWebhook } from '../middlewares/courier-normalizer.middleware.ts';
 import { AdminOrderController } from '../controllers/admin.order.controller.ts';
+import { imageUpload } from '../middlewares/up.middleware.ts';
 
 const router = Router();
 
@@ -82,6 +83,19 @@ router.post(
   blockVendorEmployees,
   // authenticatePlatformAdmin,
   courierController.createCourierProvider.bind(courierController)
+);
+
+/**
+ * @route   POST /api/courier/admin/providers/logo
+ * @desc    Upload a provider logo image to R2 (PNG/JPG/WebP, max 1MB).
+ *          Returns the storage key to save on the provider's `logo` field.
+ * @access  Platform Admin / Employee
+ */
+router.post(
+  '/admin/providers/logo',
+  blockVendorEmployees,
+  imageUpload('courier', 'ADMIN'),
+  courierController.uploadProviderLogo.bind(courierController)
 );
 
 /**

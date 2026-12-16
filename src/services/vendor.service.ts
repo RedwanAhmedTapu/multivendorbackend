@@ -48,6 +48,7 @@ import { invalidateVendorProductCaches } from "../config/cache.ts";
 import { publishedReviewFilter } from "../modules/product-module/services/product/review-moderation.scope.ts";
 import { posSubscriptionService } from "./pos-subscription.service.ts";
 import { subscriptionService } from "../modules/subscriptions/subscription.service.ts";
+import { notifyAdmins, notifyVendor } from "../lib/notify.ts";
 import {
   applyBulkCommission,
   setVendorCommission,
@@ -140,7 +141,7 @@ export class VendorService {
   async createVendor(data: CreateVendorRequest) {
     const hashedPassword = await bcrypt.hash(data.password, 10);
 
-    return await prisma.$transaction(async (tx) => {
+    const vendor = await prisma.$transaction(async (tx) => {
       // Create user first
       const user = await tx.user.create({
         data: {
@@ -230,6 +231,17 @@ export class VendorService {
 
       return vendor;
     });
+
+    // New vendor application — owner-level admin alert (no staff fan-out).
+    notifyAdmins({
+      type: "SYSTEM",
+      title: "New vendor application",
+      message: `${vendor.storeName} just signed up and is going through onboarding.`,
+      actionUrl: "/admin-dashboard/vendormanage/vendor-approval",
+      dedupeKey: `vendor-application:${vendor.id}`,
+    }).catch((err) => console.error("vendor-application notification failed:", err));
+
+    return vendor;
   }
   async getVendorById(id: string): Promise<VendorWithDetails | null> {
     try {
@@ -596,7 +608,7 @@ export class VendorService {
     vendorId: string,
     data: VendorPersonalInfoRequest
   ) {
-    return await prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
       // First get vendor to check account type
       const vendor = await tx.vendor.findUnique({
         where: { id: vendorId },
@@ -664,6 +676,8 @@ export class VendorService {
 
       return personalInfo;
     });
+    this.maybeNotifyOnboardingComplete(vendorId);
+    return result;
   }
 
   async getPersonalInfo(vendorId: string) {
@@ -731,7 +745,7 @@ export class VendorService {
   // ================================
 
   async createOrUpdateAddress(vendorId: string, data: VendorAddressRequest) {
-    return await prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
       const address = await tx.vendorAddress.upsert({
         where: { vendorId },
         update: {
@@ -768,6 +782,8 @@ export class VendorService {
 
       return address;
     });
+    this.maybeNotifyOnboardingComplete(vendorId);
+    return result;
   }
 
   async getAddress(vendorId: string) {
@@ -789,7 +805,7 @@ export class VendorService {
   // ================================
 
   async uploadDocument(vendorId: string, data: VendorDocumentRequest) {
-    return await prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
       // Check if vendor exists and get account type
       const vendor = await tx.vendor.findUnique({
         where: { id: vendorId },
@@ -906,6 +922,8 @@ export class VendorService {
 
       return document;
     });
+    this.maybeNotifyOnboardingComplete(vendorId);
+    return result;
   }
   // Helper: Extract key from R2 URL
   private extractKeyFromUrl(url: string): string | null {
@@ -1049,6 +1067,46 @@ export class VendorService {
     });
   }
 
+  /**
+   * Vendor self-service: set the expiry date on one of their own documents.
+   * Restricted to document types configured as requiring an expiry
+   * (TRADE_LICENSE, VAT_CERTIFICATE). Only `expiresAt` is touched — the
+   * verificationStatus lifecycle stays admin-owned.
+   */
+  async updateDocumentExpiry(
+    vendorId: string,
+    documentId: string,
+    expiresAt: string,
+  ) {
+    const document = await prisma.vendorDocument.findUnique({
+      where: { id: documentId },
+      select: { vendorId: true, type: true },
+    });
+    if (!document || document.vendorId !== vendorId) {
+      throw Object.assign(new Error("Document not found"), { statusCode: 404 });
+    }
+    if (!documentRequiresExpiry(document.type)) {
+      throw Object.assign(
+        new Error(`${document.type} does not require an expiry date`),
+        { statusCode: 400 },
+      );
+    }
+    const parsed = parseOptionalDate(expiresAt);
+    if (!(parsed instanceof Date)) {
+      throw Object.assign(new Error("Invalid expiry date"), { statusCode: 400 });
+    }
+    if (parsed.getTime() <= Date.now()) {
+      throw Object.assign(
+        new Error("Expiry date must be in the future"),
+        { statusCode: 400 },
+      );
+    }
+    return await prisma.vendorDocument.update({
+      where: { id: documentId },
+      data: { expiresAt: parsed },
+    });
+  }
+
   /** ownerVendorId (a VENDOR caller's own id) scopes the delete: another
    *  vendor's document is reported as not found. ADMIN passes none. */
   async deleteDocument(documentId: string, ownerVendorId?: string) {
@@ -1105,6 +1163,34 @@ export class VendorService {
       checklist.bankInfoComplete &&
       checklist.documentsComplete
     );
+  }
+
+  /**
+   * Fire-and-forget admin alert the first time a vendor's onboarding checklist
+   * reports overallComplete. The all-time dedupeKey means repeat profile edits
+   * never re-notify; requestReVerification covers post-rejection resubmission.
+   */
+  private maybeNotifyOnboardingComplete(vendorId: string) {
+    (async () => {
+      const checklist = await prisma.vendorOnboardingChecklist.findUnique({
+        where: { vendorId },
+        select: { overallComplete: true },
+      });
+      if (!checklist?.overallComplete) return;
+      const vendor = await prisma.vendor.findUnique({
+        where: { id: vendorId },
+        select: { storeName: true, verificationStatus: true },
+      });
+      if (!vendor || vendor.verificationStatus === "VERIFIED") return;
+      await notifyAdmins({
+        type: "SECURITY",
+        title: "Vendor ready for verification",
+        message: `${vendor.storeName ?? "A vendor"} completed onboarding and is ready for review.`,
+        actionUrl: "/admin-dashboard/vendormanage/vendor-approval",
+        dedupeKey: `vendor-ready:${vendorId}`,
+        dedupeWindowMs: null,
+      });
+    })().catch((err) => console.error("vendor-ready notification failed:", err));
   }
 
   // ================================
@@ -1286,11 +1372,19 @@ async verifyVendor(vendorId: string, approvedBy?: string) {
     // Unified automatic trial: one per vendor, in this same transaction.
     await subscriptionService().grantAutoTrial(vendorId, { tx, origin: "Vendor verification" });
 
-    // TODO: Send verification success email/notification
-
     return updatedVendor;
   });
   await invalidateVendorPublicCaches(vendorId);
+
+  notifyVendor(vendorId, {
+    type: "SECURITY",
+    title: "Account verified",
+    message: "Congratulations! Your vendor account has been verified and is now active.",
+    actionUrl: "/vendor-dashboard",
+    dedupeKey: `vendor-verified:${vendorId}`,
+    dedupeWindowMs: null,
+  }).catch((err) => console.error("vendor-verified notification failed:", err));
+
   return verified;
 }
 
@@ -1298,7 +1392,7 @@ async verifyVendor(vendorId: string, approvedBy?: string) {
  * Reject vendor verification with reason
  */
 async rejectVendorVerification(vendorId: string, rejectionReason: string) {
-  return await prisma.$transaction(async (tx) => {
+  const vendor = await prisma.$transaction(async (tx) => {
     // Update vendor status
     const vendor = await tx.vendor.update({
       where: { id: vendorId },
@@ -1323,10 +1417,18 @@ async rejectVendorVerification(vendorId: string, rejectionReason: string) {
       }
     });
 
-    // TODO: Send rejection email/notification with reason
-
     return vendor;
   });
+
+  notifyVendor(vendorId, {
+    type: "SECURITY",
+    title: "Verification rejected",
+    message: `Your vendor verification was rejected. Reason: ${rejectionReason}`,
+    actionUrl: "/vendor-dashboard/vendor-info",
+    dedupeKey: `vendor-rejected:${vendorId}:${rejectionReason}`,
+  }).catch((err) => console.error("vendor-rejected notification failed:", err));
+
+  return vendor;
 }
 
 /**
@@ -1347,6 +1449,15 @@ async suspendVendorVerification(vendorId: string, reason?: string) {
     }
   });
   await invalidateVendorPublicCaches(vendorId);
+
+  notifyVendor(vendorId, {
+    type: "SECURITY",
+    title: "Account suspended",
+    message: reason || 'Your vendor account verification has been suspended. Please contact support.',
+    actionUrl: "/vendor-dashboard",
+    dedupeKey: `vendor-suspended:${vendorId}:${reason ?? ""}`,
+  }).catch((err) => console.error("vendor-suspended notification failed:", err));
+
   return suspended;
 }
 
@@ -1354,7 +1465,7 @@ async suspendVendorVerification(vendorId: string, reason?: string) {
  * Request re-verification after rejection
  */
 async requestReVerification(vendorId: string) {
-  return await prisma.$transaction(async (tx) => {
+  const updatedVendor = await prisma.$transaction(async (tx) => {
     const vendor = await tx.vendor.findUnique({
       where: { id: vendorId },
       include: {
@@ -1401,10 +1512,18 @@ async requestReVerification(vendorId: string) {
       }
     });
 
-    // TODO: Notify admin team about re-verification request
-
     return updatedVendor;
   });
+
+  notifyAdmins({
+    type: "SECURITY",
+    title: "Re-verification requested",
+    message: `${updatedVendor.storeName ?? "A vendor"} requested re-verification after updating their documents.`,
+    actionUrl: "/admin-dashboard/vendormanage/vendor-approval",
+    dedupeKey: `vendor-reverify:${vendorId}:${Date.now()}`,
+  }).catch((err) => console.error("vendor-reverify notification failed:", err));
+
+  return updatedVendor;
 }
 
   // ================================

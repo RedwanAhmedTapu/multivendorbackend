@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { prisma } from "../../../config/prisma.ts";
+import { normalizeBdPhone } from "../../../lib/phone.ts";
 import { UserRole } from "@prisma/client";
 
 // ── Fail-closed: no hardcoded fallback secret. A missing env var must crash
@@ -86,28 +87,26 @@ export const registerUser = async (data: {
   assertPublicSignupRole(role);
 
   if (!email && !phone) throw new Error("Email or phone is required");
-  let normalizedPhone = phone || "";
 
-  // Only validate and normalize when a phone was provided
+  // Canonical BD mobile (01XXXXXXXXX) via the shared normalizer — accepts
+  // 1…, 01…, +880/880 and separators; rejects malformed input outright.
+  let normalizedPhone = "";
   if (phone) {
-    // Ensure the number starts with 0
-    if (!phone.startsWith("0")) {
-      normalizedPhone = "0" + phone;
+    const canonical = normalizeBdPhone(phone);
+    if (!canonical) {
+      throw new Error("Phone number must be a valid Bangladeshi mobile number (01XXXXXXXXX)");
     }
-
-    // Ensure it's exactly 11 digits
-    if (normalizedPhone.length !== 11) {
-      throw new Error("Phone number must be exactly 11 digits long");
-    }
+    normalizedPhone = canonical;
   }
 
-  // Check uniqueness
+  // Check uniqueness — against the CANONICAL stored form so "1XXXXXXXXX" and
+  // "01XXXXXXXXX" inputs cannot create duplicate phone accounts.
   if (email) {
     const exists = await prisma.user.findFirst({ where: { email } });
     if (exists) throw new Error("User with this email already exists");
   }
-  if (phone) {
-    const exists = await prisma.user.findFirst({ where: { phone } });
+  if (normalizedPhone) {
+    const exists = await prisma.user.findFirst({ where: { phone: normalizedPhone } });
     if (exists) throw new Error("User with this phone already exists");
   }
 
@@ -156,11 +155,9 @@ export const loginUser = async (
 ) => {
   if (!email && !phone) throw new Error("Email or phone is required");
 
-  // ✅ Normalize phone number — add '0' in front if missing
-  let normalizedPhone = phone;
-  if (phone && !phone.startsWith("0")) {
-    normalizedPhone = "0" + phone;
-  }
+  // Canonical BD mobile via the shared normalizer; an unparseable value is
+  // kept as-is so the lookup simply finds no user (same failure as before).
+  const normalizedPhone = phone ? (normalizeBdPhone(phone) ?? phone) : undefined;
 
   const user = await prisma.user.findFirst({
     where: { OR: [{ email }, { phone: normalizedPhone }] },

@@ -23,6 +23,8 @@ import assert from "node:assert/strict";
 import courierService, {
   courierServiceDb,
   classifyProviderBookingError,
+  normalizePathaoRecipientPhone,
+  validatePathaoBookingPayload,
   BOOKING_PENDING,
   BOOKING_UNKNOWN,
   BOOKING_CONFIRM_FAILED,
@@ -224,7 +226,9 @@ function stubHttp(post: (...a: any[]) => any) {
 }
 
 const builderInput = {
-  recipientName: "R", recipientPhone: "01700000000", recipientAddress: "A", itemDescription: "d", itemQuantity: 1,
+  // Pathao Merchant API field contracts: name 3-100, phone 11-digit BD mobile,
+  // address 10-220, quantity positive int, weight 0.5-10 kg, codAmount >= 0 int.
+  recipientName: "Real Recipient", recipientPhone: "01700000000", recipientAddress: "House 1, Road 2, Dhaka", itemDescription: "d", itemQuantity: 1,
   itemWeight: 1, codAmount: 100, deliveryType: "NORMAL", merchantReference: "VO1-WH1",
   pickupArea: {}, deliveryArea: { courierCityId: "1", courierZoneId: "2", courierAreaId: "3", courierAreaName: "Area" },
   warehousePickup: { mapping: { id: "M1", providerStoreId: "123", courierCredentialId: "CRED1" } },
@@ -434,13 +438,20 @@ test("M1 markForDelivery: missing tracking id → error, the dispatch transactio
     set(prisma, "$transaction", async (fn: any) => {
       transactions.push("$transaction");
       const tx = {
+        $executeRaw: async () => 0,
         courierOrder: {
+          findFirst: async () => null,
           create: async ({ data }: any) => {
             transactions.push("create-intent");
             const row = { id: "INT1", courierTrackingId: null, courierOrderId: null, consignmentId: null, returnConsignmentId: null, shipmentKind: "REGULAR", ...data };
             rows.push(row);
             return row;
           },
+        },
+        courierOrderItem: {
+          findMany: async () => [],
+          createMany: async () => ({ count: 0 }),
+          updateMany: async () => ({ count: 0 }),
         },
         // Anything the dispatch step would touch fails loudly.
         orderItemAllocation: new Proxy({}, { get: () => async () => assert.fail("stock dispatch must not run") }),
@@ -459,5 +470,379 @@ test("M1 markForDelivery: missing tracking id → error, the dispatch transactio
     assert.equal(rows[0].courierStatus, BOOKING_CONFIRM_FAILED);
   } finally {
     restores.reverse().forEach((r) => r());
+  }
+});
+
+// ── Resume: never-claimed BOOKING_PENDING intents ──────────────────────────
+//
+// markForDelivery used to treat ANY existing non-cancelled courier order
+// without a tracking id as an UNKNOWN outcome and refuse forever — including
+// intents still in BOOKING_PENDING, which the atomic claim in
+// createCourierOrderForVendor proves were never sent to a provider. These
+// tests pin the new contract: BOOKING_PENDING resumes under its own intent,
+// every other unresolved state still blocks.
+
+const staleIntent = (courierStatus: string, over: Row = {}): Row =>
+  intentRow({
+    id: "INT1",
+    consignmentNo: 2,
+    merchantReference: "VO1-WH1-test-c6",
+    courierStatus,
+    recipientName: "T", // stale fixture data — must be refreshed on resume
+    recipientPhone: "1",
+    recipientAddress: "a",
+    ...over,
+  });
+
+function stubMarkForDeliveryVendorOrder(intent: Row | null) {
+  const restores: (() => void)[] = [];
+  const set = (obj: any, key: string, value: any) => {
+    const had = Object.prototype.hasOwnProperty.call(obj, key);
+    const orig = obj[key];
+    obj[key] = value;
+    restores.push(() => (had ? (obj[key] = orig) : delete obj[key]));
+  };
+  set(prisma.vendorOrder, "findUnique", async () => ({
+    id: "VO1", vendorId: "V1", orderId: "O1", status: "PACKAGING", subtotal: 100, shippingCost: 60,
+    order: {
+      paymentmethod: "COD",
+      address: { receiverFullName: "Real Recipient", phone: "01700000000", address: "Real Address", locationId: "LOC_CUST", location: {} },
+      user: { name: "U", phone: "017" },
+    },
+    items: [
+      {
+        id: "I1", variantId: "VAR1", price: 100, quantity: 1,
+        variant: { product: { name: "Shirt", warranty: { packageWeightValue: 0.5, packageWeightUnit: "KG" } } },
+        allocations: [{ id: "A1", warehouseId: "WH1", quantity: 1, shippedQty: 0, rackId: null, rowNumber: null, shelfNumber: null }],
+      },
+    ],
+    courierOrders: intent ? [intent] : [],
+  }));
+  set(prisma.vendorWarehouse, "findFirst", async () => ({ id: "WH1", vendorId: "V1", locationId: "LOC_WH", location: {} }));
+  set(prisma.courierOrder, "count", async () => 2); // two prior REGULAR rows → ref suffix -3
+  set(courierService, "selectBestCourier", async () => preselected("Steadfast"));
+  return restores;
+}
+
+test("markForDelivery resumes a BOOKING_PENDING intent: provider called once, intent updated not recreated", async () => {
+  const rows: Row[] = [staleIntent(BOOKING_PENDING)];
+  const env = setup(rows, () => {
+    throw httpError(422, VALIDATION_422); // definitive provider rejection → intent cancelled, error surfaces
+  });
+  const restores = stubMarkForDeliveryVendorOrder(rows[0]);
+  const updates: Row[] = [];
+  let creates = 0;
+  try {
+    const origTx = (prisma as any).$transaction;
+    (prisma as any).$transaction = async (fn: any) =>
+      fn({
+        $executeRaw: async () => 0,
+        courierOrder: {
+          findFirst: async () => ({ consignmentNo: 2 }),
+          create: async () => {
+            creates += 1;
+            throw new Error("must reuse the existing intent, not create a second consignment");
+          },
+          update: async ({ data }: any) => {
+            updates.push(data);
+            return { ...rows[0], ...data };
+          },
+          updateMany: async () => ({ count: 1 }),
+        },
+        courierOrderItem: {
+          findMany: async () => [], // nothing held by OTHER live consignments
+          deleteMany: async () => ({ count: 0 }),
+          createMany: async () => ({ count: 1 }),
+          updateMany: async () => ({ count: 1 }),
+        },
+      });
+    restores.push(() => ((prisma as any).$transaction = origTx));
+
+    await assert.rejects(
+      VendorOrderService.markForDelivery("VO1", "V1"),
+      (e: any) => e?.courierBookingOutcome === "REJECTED",
+    );
+    assert.deepEqual(env.calls, ["Steadfast"], "exactly one provider booking attempt");
+    assert.equal(creates, 0, "no second CourierOrder row was created");
+    assert.equal(updates.length, 1, "the existing intent was refreshed in place");
+    assert.equal(updates[0].recipientName, "Real Recipient", "stale fixture recipient replaced by the real order address");
+    assert.equal(updates[0].recipientAddress, "Real Address");
+    assert.equal(updates[0].merchantReference, "VO1-WH1-3", "deterministic merchant reference reapplied");
+    assert.equal(updates[0].courierProviderId, "P_SF");
+    assert.equal(rows[0].status, "CANCELLED", "definitive rejection frees the slot for a clean retry");
+  } finally {
+    restores.reverse().forEach((r) => r());
+    env.restore();
+  }
+});
+
+test("markForDelivery resumes a never-claimed intent even when its lifecycle status is inconsistent (DELIVERED fixture)", async () => {
+  // Regression: a seeded row can carry status=DELIVERED while courierStatus
+  // is still BOOKING_PENDING — proof the atomic claim never ran and no
+  // provider call ever happened. courierStatus alone decides resumability;
+  // the resume refresh must normalize status back to PENDING_PICKUP or the
+  // claim's own where-clause (status = PENDING_PICKUP) would refuse it.
+  const rows: Row[] = [
+    staleIntent(BOOKING_PENDING, {
+      status: "DELIVERED",
+      merchantReference: "VO1-WH1-test-c4",
+      consignmentNo: 1,
+    }),
+  ];
+  const env = setup(rows, () => {
+    throw httpError(422, VALIDATION_422);
+  });
+  const restores = stubMarkForDeliveryVendorOrder(rows[0]);
+  const updates: Row[] = [];
+  try {
+    const origTx = (prisma as any).$transaction;
+    (prisma as any).$transaction = async (fn: any) =>
+      fn({
+        $executeRaw: async () => 0,
+        courierOrder: {
+          findFirst: async () => ({ consignmentNo: 1 }),
+          create: async () => {
+            throw new Error("must reuse the existing intent, not create a second consignment");
+          },
+          update: async ({ data }: any) => {
+            updates.push(data);
+            Object.assign(rows[0], data); // persist like the real tx so the claim sees PENDING_PICKUP
+            return { ...rows[0] };
+          },
+          updateMany: async () => ({ count: 1 }),
+        },
+        courierOrderItem: {
+          findMany: async () => [],
+          deleteMany: async () => ({ count: 0 }),
+          createMany: async () => ({ count: 1 }),
+          updateMany: async () => ({ count: 1 }),
+        },
+      });
+    restores.push(() => ((prisma as any).$transaction = origTx));
+
+    await assert.rejects(
+      VendorOrderService.markForDelivery("VO1", "V1"),
+      (e: any) => e?.courierBookingOutcome === "REJECTED",
+    );
+    assert.deepEqual(env.calls, ["Steadfast"], "exactly one provider booking attempt");
+    assert.equal(updates.length, 1, "the existing intent was refreshed in place");
+    assert.equal(updates[0].status, "PENDING_PICKUP", "inconsistent DELIVERED status normalized so the claim can succeed");
+    assert.equal(updates[0].merchantReference, "VO1-WH1-3", "deterministic merchant reference reapplied");
+    assert.equal(rows[0].status, "CANCELLED", "provider rejection still frees the slot");
+  } finally {
+    restores.reverse().forEach((r) => r());
+    env.restore();
+  }
+});
+
+test("markForDelivery still blocks genuinely unresolved booking outcomes before any provider call", async () => {
+  for (const courierStatus of [
+    BOOKING_UNKNOWN,
+    "Booking submitting [claim:abc]", // in-flight claim marker
+    "Booking in progress", // legacy pre-Phase-0 row — may already have been sent
+    BOOKING_CONFIRM_FAILED,
+  ]) {
+    const rows: Row[] = [staleIntent(courierStatus)];
+    const env = setup(rows, () => {
+      throw new Error("provider must never be called for an unresolved intent");
+    });
+    const restores = stubMarkForDeliveryVendorOrder(rows[0]);
+    try {
+      await assert.rejects(
+        VendorOrderService.markForDelivery("VO1", "V1"),
+        /Courier booking outcome unknown for warehouse WH1/,
+        courierStatus,
+      );
+      assert.deepEqual(env.calls, [], `no provider call for courierStatus=${courierStatus}`);
+      assert.equal(rows[0].status, "PENDING_PICKUP", "intent left untouched for reconciliation");
+    } finally {
+      restores.reverse().forEach((r) => r());
+      env.restore();
+    }
+  }
+});
+
+test("markForDelivery skips a warehouse whose consignment already has a tracking id", async () => {
+  const booked = staleIntent(BOOKING_PENDING, {
+    courierTrackingId: "TRK-1",
+    courierStatus: "Booked",
+    status: "PICKED_UP",
+  });
+  const env = setup([], () => {
+    throw new Error("provider must not be called — the warehouse is already booked");
+  });
+  const restores = stubMarkForDeliveryVendorOrder(booked);
+  try {
+    // Booking is skipped, so the flow goes straight to the stock-dispatch
+    // transaction — which this minimal tx cannot satisfy. Reaching dispatch
+    // at all proves no provider call happened for the booked warehouse.
+    (prisma as any).$transaction = async (fn: any) =>
+      fn({
+        $executeRaw: async () => 0,
+        vendorOrder: {
+          updateMany: async () => ({ count: 1 }),
+          findUniqueOrThrow: async () => ({ id: "VO1" }),
+          statusEvent: { create: async () => ({}) },
+        },
+        orderItemAllocation: { updateMany: async () => ({ count: 1 }), findMany: async () => [] },
+        warehouseStock: { findFirst: async () => null },
+        stockMovement: { create: async () => ({}) },
+        courierOrderItem: {
+          findMany: async () => [],
+          updateMany: async () => ({ count: 1 }),
+        },
+      });
+    restores.push(() => delete (prisma as any).$transaction);
+
+    await assert.rejects(
+      VendorOrderService.markForDelivery("VO1", "V1"),
+      /Stock row missing/,
+      "reached stock dispatch — booking was skipped for the already-booked warehouse",
+    );
+    assert.deepEqual(env.calls, [], "no provider booking for an already-booked warehouse");
+  } finally {
+    restores.reverse().forEach((r) => r());
+    env.restore();
+  }
+});
+
+// ── Pathao Merchant API payload compliance (sandbox audit) ──────────────────
+// Field contracts: recipient_name 3-100 chars, recipient_phone 11-digit BD
+// mobile, recipient_address 10-220 chars, item_quantity positive int,
+// item_weight 0.5-10 kg, amount_to_collect non-negative int (0 = prepaid).
+
+const validPathaoPayload = {
+  recipientName: "Real Recipient",
+  recipientPhone: "01712345678",
+  recipientAddress: "House 1, Road 2, Dhaka",
+  itemQuantity: 1,
+  itemWeight: 1,
+  codAmount: 0,
+  deliveryArea: { courierCityId: "52", courierZoneId: "156", courierAreaId: "2927" },
+};
+
+test("Pathao phone normalization: only unambiguous BD formats are accepted", () => {
+  assert.equal(normalizePathaoRecipientPhone("01712345678"), "01712345678");
+  assert.equal(normalizePathaoRecipientPhone("+880 1712-345678"), "01712345678");
+  assert.equal(normalizePathaoRecipientPhone("8801712345678"), "01712345678");
+  assert.equal(normalizePathaoRecipientPhone(" 01712345678 "), "01712345678");
+  // The order that produced the real 422: 10 digits, cannot be fixed safely.
+  assert.equal(normalizePathaoRecipientPhone("1995912718"), null);
+  assert.equal(normalizePathaoRecipientPhone("0171234567"), null);
+  assert.equal(normalizePathaoRecipientPhone(""), null);
+  assert.equal(normalizePathaoRecipientPhone(null), null);
+  assert.equal(normalizePathaoRecipientPhone("+14155552671"), null);
+});
+
+test("Pathao preflight: a spec-valid payload (prepaid, amount_to_collect=0) passes", () => {
+  const contact = validatePathaoBookingPayload(validPathaoPayload);
+  assert.equal(contact.recipientPhone, "01712345678");
+  assert.equal(contact.recipientName, "Real Recipient");
+  assert.equal(contact.recipientCity, 52);
+  assert.equal(contact.recipientZone, 156);
+  assert.equal(contact.recipientArea, 2927);
+  assert.equal(contact.recipientSecondaryPhone, undefined);
+});
+
+test("Pathao preflight: COD amount and secondary phone are validated/normalized", () => {
+  const contact = validatePathaoBookingPayload({
+    ...validPathaoPayload,
+    codAmount: 536849,
+    recipientSecondaryPhone: "+8801812345678",
+  });
+  assert.equal(contact.recipientSecondaryPhone, "01812345678");
+});
+
+test("Pathao preflight: invalid phone is rejected with a field-level message", () => {
+  assert.throws(
+    () => validatePathaoBookingPayload({ ...validPathaoPayload, recipientPhone: "1995912718" }),
+    /recipient_phone must be a valid BD mobile/,
+  );
+  assert.throws(
+    () => validatePathaoBookingPayload({ ...validPathaoPayload, recipientSecondaryPhone: "123" }),
+    /recipient_secondary_phone/,
+  );
+});
+
+test("Pathao preflight: name/address/quantity/weight/amount bounds", () => {
+  assert.throws(() => validatePathaoBookingPayload({ ...validPathaoPayload, recipientName: "Al" }), /recipient_name/);
+  assert.throws(() => validatePathaoBookingPayload({ ...validPathaoPayload, recipientName: "x".repeat(101) }), /recipient_name/);
+  assert.throws(() => validatePathaoBookingPayload({ ...validPathaoPayload, recipientAddress: "short" }), /recipient_address/);
+  assert.throws(() => validatePathaoBookingPayload({ ...validPathaoPayload, recipientAddress: "x".repeat(221) }), /recipient_address/);
+  assert.throws(() => validatePathaoBookingPayload({ ...validPathaoPayload, itemQuantity: 0 }), /item_quantity/);
+  assert.throws(() => validatePathaoBookingPayload({ ...validPathaoPayload, itemQuantity: 1.5 }), /item_quantity/);
+  assert.throws(() => validatePathaoBookingPayload({ ...validPathaoPayload, itemWeight: 10.5 }), /item_weight|10 kg/);
+  assert.throws(() => validatePathaoBookingPayload({ ...validPathaoPayload, itemWeight: Number.NaN }), /item_weight|Invalid parcel weight/);
+  assert.throws(() => validatePathaoBookingPayload({ ...validPathaoPayload, codAmount: -1 }), /amount_to_collect/);
+  assert.throws(() => validatePathaoBookingPayload({ ...validPathaoPayload, codAmount: 10.5 }), /amount_to_collect/);
+  // Below-minimum weight is Pathao's lowest billing band — clamped, not rejected.
+  assert.doesNotThrow(() => validatePathaoBookingPayload({ ...validPathaoPayload, itemWeight: 0.3 }));
+});
+
+test("Pathao preflight: missing Pathao location ids are rejected before any call", () => {
+  assert.throws(
+    () => validatePathaoBookingPayload({ ...validPathaoPayload, deliveryArea: { courierCityId: null, courierZoneId: "2", courierAreaId: "3" } }),
+    /recipient_city/,
+  );
+});
+
+test("Pathao booking: invalid payload is REJECTED before the provider is contacted", async () => {
+  let posts = 0;
+  const restore = stubHttp(async () => {
+    posts += 1;
+    return { data: {} };
+  });
+  try {
+    const svc = courierService as any;
+    let thrown: any;
+    try {
+      await svc.createPathaoOrder("P_PA", { ...builderInput, recipientPhone: "1995912718" });
+    } catch (e: any) {
+      thrown = e;
+    }
+    assert.equal(thrown?.courierBookingOutcome, "REJECTED");
+    assert.match(thrown?.message ?? "", /recipient_phone/);
+    assert.equal(posts, 0, "provider HTTP endpoint must not be called for a preflight failure");
+  } finally {
+    restore();
+  }
+});
+
+test("Pathao booking: 422 field errors stay REJECTED and the message names the field", async () => {
+  const restore = stubHttp(async () => {
+    throw httpError(422, VALIDATION_422);
+  });
+  try {
+    const svc = courierService as any;
+    let thrown: any;
+    try {
+      await svc.createPathaoOrder("P_PA", builderInput);
+    } catch (e: any) {
+      thrown = e;
+    }
+    assert.equal(thrown?.courierBookingOutcome, "REJECTED");
+    assert.match(thrown?.message ?? "", /HTTP 422/);
+    assert.match(thrown?.message ?? "", /recipient_phone/);
+    assert.doesNotMatch(thrown?.message ?? "", /test-token|Bearer/i, "no credentials in the error");
+  } finally {
+    restore();
+  }
+});
+
+test("Pathao booking: timeout after possible acceptance stays UNKNOWN", async () => {
+  const restore = stubHttp(async () => {
+    throw httpError(undefined, undefined, "ECONNABORTED");
+  });
+  try {
+    const svc = courierService as any;
+    let thrown: any;
+    try {
+      await svc.createPathaoOrder("P_PA", builderInput);
+    } catch (e: any) {
+      thrown = e;
+    }
+    assert.equal(thrown?.courierBookingOutcome, "UNKNOWN");
+  } finally {
+    restore();
   }
 });

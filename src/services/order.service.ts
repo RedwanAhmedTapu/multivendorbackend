@@ -9,6 +9,7 @@ import {
 import { Decimal } from "@prisma/client/runtime/library";
 import { createHash } from "crypto";
 import { AccountingService } from "./accounting.services.ts";
+import { recordNotification } from "../lib/notify.ts";
 import { applyStockDelta, runStockMutation } from "../modules/shared/stock-mutations.ts";
 import { getPlatformSetting } from "../modules/shared/platform-settings.ts";
 import { reverseEvent0aForOrder } from "./order-accounting.service.ts";
@@ -21,6 +22,7 @@ import { effectivePrice, samePrice } from "../modules/shared/pricing.ts";
 import { lockRefundableBalance, newRefundNumber, refundIdempotencyKeysEnabled, REFUND_EPSILON } from "./refund-balance.ts";
 import { lockOrderForReservation } from "./order-reservation.ts";
 import { promisedDispatchAt } from "../modules/vendor-performance/dispatch-sla.ts";
+import { normalizeBdPhone } from "../lib/phone.ts";
 const prisma = new PrismaClient();
 const accountingService = new AccountingService();
 
@@ -442,10 +444,16 @@ async function allocateStockForOrderItem(
  * item was split across, then removes the allocation rows.
  */
 async function releaseAllocationsForOrderItem(tx: any, orderItemId: string) {
-  const orderItem = await tx.orderItem.findUnique({ where: { id: orderItemId }, select: { variantId: true } });
+  const orderItem = await tx.orderItem.findUnique({
+    where: { id: orderItemId },
+    select: { variantId: true, campaignRegistrationId: true },
+  });
   if (!orderItem) return;
 
   const allocations = await tx.orderItemAllocation.findMany({ where: { orderItemId } });
+  // Campaign stock is restored only for the still-unfulfilled part of the
+  // line — units already shipped at the campaign price stay committed.
+  let campaignReleased = 0;
 
   for (const alloc of allocations) {
     // 1C-17: only the still-pending part (quantity - shippedQty — the same
@@ -455,6 +463,7 @@ async function releaseAllocationsForOrderItem(tx: any, orderItemId: string) {
     // aborted every cancel of a dispatched order.
     const pending = alloc.quantity - alloc.shippedQty;
     if (pending <= 0) continue;
+    campaignReleased += pending;
 
     await applyStockDelta(tx, {
       variantId: orderItem.variantId,
@@ -477,6 +486,17 @@ async function releaseAllocationsForOrderItem(tx: any, orderItemId: string) {
     } else {
       await tx.orderItemAllocation.delete({ where: { id: alloc.id } });
     }
+  }
+
+  // Return the unfulfilled campaign-priced units to the registration's
+  // committed stock. GREATEST(...,0) keeps a repeated release (e.g. a retried
+  // cancel) from driving soldQuantity negative; allocation rows are deleted
+  // above, so a second pass releases nothing and never reaches this.
+  if (orderItem.campaignRegistrationId && campaignReleased > 0) {
+    await tx.$executeRaw`
+      UPDATE "campaign_registrations"
+      SET "soldQuantity" = GREATEST("soldQuantity" - ${campaignReleased}, 0), "updatedAt" = now()
+      WHERE "id" = ${orderItem.campaignRegistrationId}`;
   }
 }
 
@@ -684,6 +704,14 @@ export interface CheckoutQuoteLine {
   price: number;
   lineTotal: number;
   changedSinceAdded: boolean;
+  /** Set when an APPROVED campaign registration priced this line below the
+   *  regular/special price during a live campaign window (CAMPAIGN source). */
+  priceSource?: "CAMPAIGN";
+  /** Pre-campaign selling price, kept for audit on campaign-priced lines. */
+  listPrice?: number;
+  /** The registration that priced this line — persisted on the order item so
+   *  cancel/fail paths can restore its committedStock exactly once. */
+  campaignRegistrationId?: string;
 }
 
 export interface CheckoutQuoteShipment {
@@ -817,7 +845,8 @@ export async function buildCheckoutQuote(
   // lookup (global prisma) and the variant read are independent, so they run
   // together — this also overlaps them with the caller's transaction work.
   const variantIds = [...new Set(input.lines.map((l) => l.variantId))];
-  const [activeEnv, variants] = await Promise.all([
+  const quoteNow = new Date();
+  const [activeEnv, variants, campaignRegs] = await Promise.all([
     getActiveEnvironment(),
     db.productVariant.findMany({
       where: { id: { in: variantIds } },
@@ -830,15 +859,66 @@ export async function buildCheckoutQuote(
         },
       },
     }),
+    // Marketing campaigns: APPROVED registrations on programmes inside their
+    // live window (PUBLISHED + page start ≤ now < page end) may price the
+    // variant below its regular/special price. Precedence rule: the campaign
+    // price wins ONLY when it is lower than the current effective selling
+    // price — it never raises a price, and vouchers/offers still apply on top
+    // exactly as before (single discount pipeline, unchanged).
+    db.campaignRegistration.findMany({
+      where: {
+        variantId: { in: variantIds },
+        status: "APPROVED",
+        campaign: {
+          status: "PUBLISHED",
+          campaignPage: { startDate: { lte: quoteNow }, endDate: { gt: quoteNow } },
+        },
+      },
+      select: {
+        id: true,
+        variantId: true,
+        campaignPrice: true,
+        committedStock: true,
+        soldQuantity: true,
+        campaign: { select: { priority: true } },
+      },
+    }),
   ]);
   const environment = activeEnv.environment;
   const variantById = new Map<string, any>(variants.map((v: any) => [v.id, v]));
+  // Candidate campaign registrations per variant, best first: admin-set
+  // programme priority DESC, then lowest campaign price. A registration only
+  // competes while it still has uncommitted stock (committedStock -
+  // soldQuantity > 0); per-line capacity is checked when the line is built.
+  const campaignCandidatesByVariant = new Map<
+    string,
+    { id: string; price: Decimal; remaining: number; priority: number }[]
+  >();
+  for (const r of campaignRegs as any[]) {
+    const price = new Decimal(String(r.campaignPrice));
+    const remaining = Number(r.committedStock ?? 0) - Number(r.soldQuantity ?? 0);
+    if (price.lte(0) || remaining <= 0) continue;
+    const list = campaignCandidatesByVariant.get(r.variantId) ?? [];
+    list.push({ id: r.id, price, remaining, priority: Number(r.campaign?.priority ?? 0) });
+    campaignCandidatesByVariant.set(r.variantId, list);
+  }
+  for (const list of campaignCandidatesByVariant.values()) {
+    list.sort((a, b) => b.priority - a.priority || a.price.comparedTo(b.price));
+  }
 
   const lines = [...input.lines].sort((a, b) => a.cartItemId.localeCompare(b.cartItemId));
   const quoteLines: { line: CheckoutQuoteLine; total: Decimal; variant: any }[] = lines.map((l) => {
     const v = variantById.get(l.variantId);
     if (!v) throw new Error("One or more items in your cart are no longer available; please review your cart");
-    const price = effectivePrice(v.price, v.specialPrice).price;
+    const selling = effectivePrice(v.price, v.specialPrice).price;
+    // Highest-priority programme with enough remaining committed stock for
+    // this whole line wins; its price applies only when below the selling
+    // price (it never raises a price).
+    const reg = (campaignCandidatesByVariant.get(l.variantId) ?? []).find(
+      (c) => c.remaining >= l.quantity && c.price.lt(selling),
+    );
+    const onCampaign = !!reg;
+    const price = onCampaign ? reg!.price : selling;
     const total = price.times(l.quantity);
     return {
       variant: v,
@@ -852,6 +932,9 @@ export async function buildCheckoutQuote(
         price: price.toNumber(),
         lineTotal: total.toNumber(),
         changedSinceAdded: !samePrice(l.cartPrice, price),
+        ...(onCampaign
+          ? { priceSource: "CAMPAIGN" as const, listPrice: selling.toNumber(), campaignRegistrationId: reg!.id }
+          : {}),
       },
     };
   });
@@ -963,7 +1046,7 @@ export async function buildCheckoutQuote(
     // A quote reviewed in one environment cannot be placed in another.
     e: environment,
     a: input.userAddressId,
-    l: quoteLines.map(({ line, total }) => [line.cartItemId, line.variantId, line.quantity, fx(money(line.price)), fx(total)]),
+    l: quoteLines.map(({ line, total }) => [line.cartItemId, line.variantId, line.quantity, fx(money(line.price)), fx(total), line.campaignRegistrationId ?? null]),
     v: vendors.map((v) => [
       v.vendorId,
       v.error ?? null,
@@ -1080,6 +1163,25 @@ export class OrderService {
     if (!cart) throw new Error("Cart not found");
     if (!cart.cart_items.length) throw new Error("No selected items in cart");
     if (!address) throw new Error("Shipping address not found");
+
+    // The courier-facing address snapshot must satisfy the strictest booking
+    // provider's contract (Pathao: 10–220 chars) — reject at checkout with a
+    // clear message instead of failing later inside courier preflight.
+    const courierAddressText = [
+      address.addressLine1,
+      address.addressLine2,
+      address.landmark,
+    ]
+      .map((s) => (s ?? "").trim())
+      .filter(Boolean)
+      .join(", ");
+    if (courierAddressText.length < 10 || courierAddressText.length > 220) {
+      const err = new Error(
+        "Delivery address is incomplete for courier booking — please update it with house, road and area details (10-220 characters)",
+      );
+      (err as any).statusCode = 400;
+      throw err;
+    }
 
     const cartItems = cart.cart_items;
     // Risk scoring only (runs before the transaction): the amount at current
@@ -1240,11 +1342,13 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
               country: "Bangladesh",
               state: "",
               city: address.locations?.name ?? "",
-              address:
-                address.addressLine1 + (address.addressLine2 ? `, ${address.addressLine2}` : ""),
+              address: courierAddressText,
               landmark: address.landmark ?? undefined,
               receiverFullName: address.fullName,
-              phone: address.phone,
+              // Canonical BD mobile when the stored address phone is fixable
+              // (e.g. a legacy 10-digit NSN); unfixable values pass through
+              // unchanged — courier preflight still guards the provider edge.
+              phone: normalizeBdPhone(address.phone) ?? address.phone,
             },
           },
 
@@ -1269,7 +1373,8 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
               items: {
                 create: (cartItemsByVendor.get(qv.vendorId) ?? []).map((i) => {
                   // The confirmed quote's selling price (Phase 2, H-3).
-                  const unitPrice = money(lineByCartItem.get(i.id)!.price);
+                  const qline = lineByCartItem.get(i.id)!;
+                  const unitPrice = money(qline.price);
                   // PHASE 2 BATCH 1C-2c: immutable sale-time tax snapshot
                   // (ProductVariant.taxRate is PERCENT units: 5 = 5%).
                   const rate = i.product_variants.taxRate ?? new Decimal(0);
@@ -1279,6 +1384,10 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
                     variantId: i.variantId,
                     quantity: i.quantity,
                     price: unitPrice,
+                    // Marketing campaigns: price provenance on campaign-priced lines.
+                    listPrice: qline.listPrice != null ? money(qline.listPrice) : null,
+                    priceSource: qline.priceSource ?? null,
+                    campaignRegistrationId: qline.campaignRegistrationId ?? null,
                     // PHASE 2 BATCH 1C-3A: immutable sale-time COGS basis
                     unitCost: i.product_variants.avgCost,
                     taxRate: rate,
@@ -1296,6 +1405,32 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
       // Remember the environment this order was quoted and placed under, in the
       // same transaction. No-op until the additive `environment` column exists.
       await setOrderEnvironment(tx, newOrder.id, quote.environment);
+
+      // Campaign committedStock: every campaign-priced line consumes `quantity`
+      // units of its registration's committed stock. The conditional UPDATE is
+      // atomic — soldQuantity + qty <= committedStock AND status still
+      // APPROVED — so two concurrent checkouts can never oversell the same
+      // registration, and a registration reviewed/rejected between the quote
+      // read and this write simply fails the claim (whole tx rolls back).
+      const campaignQty = new Map<string, number>();
+      for (const qline of quote.lines) {
+        if (qline.campaignRegistrationId) {
+          campaignQty.set(qline.campaignRegistrationId, (campaignQty.get(qline.campaignRegistrationId) ?? 0) + qline.quantity);
+        }
+      }
+      for (const [regId, qty] of campaignQty) {
+        const claimed = await tx.$executeRaw`
+          UPDATE "campaign_registrations"
+          SET "soldQuantity" = "soldQuantity" + ${qty}, "updatedAt" = now()
+          WHERE "id" = ${regId}
+            AND "status" = 'APPROVED'
+            AND "soldQuantity" + ${qty} <= "committedStock"`;
+        if (claimed === 0) {
+          throw new Error(
+            "Campaign stock for one or more items was just claimed by another checkout — please review your cart and try again",
+          );
+        }
+      }
 
       // Reserve (not deduct) stock exactly as the confirmed quote planned it
       // (same planAllocation rule, computed in this same transaction), so the
@@ -1352,7 +1487,7 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
       // are independent — run them together instead of one round-trip each.
       await Promise.all([
         // Notify the customer their order is confirmed.
-        prisma.notification.create({
+        recordNotification(prisma, {
           data: {
             type: "ORDER",
             title: "Order Confirmed",
@@ -1368,7 +1503,7 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
         // id, so the alert never reached the store. Vendor notifications
         // key on the vendor id (same as payouts/subscriptions).
         ...order.vendorOrders.map((vo) =>
-          prisma.notification.create({
+          recordNotification(prisma, {
             data: {
               type: "ORDER",
               title: "New Order Confirmed",

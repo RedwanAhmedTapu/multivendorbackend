@@ -14,7 +14,10 @@ export type PermissionKey =
   | "marketingManagement" // Marketing Center admin side (campaigns, approvals). Admin-only grant.
   | "posSubscriptionManagement" // Admin-side staff: manage vendor POS subscriptions (never grants vendor POS access). Admin-only grant.
   | "agentManagement" // Admin-side staff: the Agent Commission admin area (/api/admin/agents). Admin-only grant.
-  | "themeManagement"; // Platform theme & palette management (/api/themes/palettes*, assignments, vendor policy). Admin-only grant; vendor staff kept out by blockVendorEmployees.
+  | "themeManagement" // Platform theme & palette management (/api/themes/palettes*, assignments, vendor policy). Admin-only grant; vendor staff kept out by blockVendorEmployees.
+  | "advertisementManagement" // Admin-side staff: ad packages, placements, pricing config, ad CRUD. Admin-only grant.
+  | "advertisementApproval" // Admin-side staff: approve/reject/suspend advertisements. Admin-only grant.
+  | "advertisementFinance"; // Admin-side staff: wallet/top-up monitoring, refunds & adjustments. Admin-only grant.
 
 /**
  * ADMIN / VENDOR (owner) always get full access.
@@ -286,11 +289,14 @@ export const BASE_PERMISSION_KEYS: readonly PermissionKey[] = [
   "posSubscriptionManagement",
   "agentManagement",
   "themeManagement",
+  "advertisementManagement",
+  "advertisementApproval",
+  "advertisementFinance",
 ];
 
 /** Keys only the ADMIN may grant (admin-side staff powers). A VENDOR owner
  *  granting them is refused, even though vendor staff could never use them. */
-export const ADMIN_ONLY_PERMISSION_KEYS: readonly PermissionKey[] = ["marketingManagement", "posSubscriptionManagement", "agentManagement", "themeManagement"];
+export const ADMIN_ONLY_PERMISSION_KEYS: readonly PermissionKey[] = ["marketingManagement", "posSubscriptionManagement", "agentManagement", "themeManagement", "advertisementManagement", "advertisementApproval", "advertisementFinance"];
 
 /** Keys that only a vendor owner may grant, and only to that vendor's staff.
  *  `adManagement` is defined for the advertising phase; nothing grants it

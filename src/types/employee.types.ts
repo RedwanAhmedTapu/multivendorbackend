@@ -29,6 +29,14 @@ export interface CreateEmployeeRequest {
     posCredit?: boolean;
     posRefund?: boolean;
     posReports?: boolean;
+    /** Admin-side: advertisement packages/placements/pricing config. Admin-only grant. */
+    advertisementManagement?: boolean;
+    /** Admin-side: approve/reject/suspend advertisements. Admin-only grant. */
+    advertisementApproval?: boolean;
+    /** Admin-side: ad wallet/top-up monitoring, refunds & adjustments. Admin-only grant. */
+    advertisementFinance?: boolean;
+    /** Vendor-only: manage the store's advertisements & ad wallet. */
+    adManagement?: boolean;
     /** Granular HR permissions (P0) — the hrManagement umbrella overrides
      *  all of them. See requireHr() in permission.middleware.ts. */
     hrEmployeeView?: boolean;
@@ -73,6 +81,10 @@ export interface UpdateEmployeeRequest {
     posCredit?: boolean;
     posRefund?: boolean;
     posReports?: boolean;
+    advertisementManagement?: boolean;
+    advertisementApproval?: boolean;
+    advertisementFinance?: boolean;
+    adManagement?: boolean;
     hrEmployeeView?: boolean;
     hrEmployeeCreate?: boolean;
     hrEmployeeEdit?: boolean;

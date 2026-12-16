@@ -32,11 +32,16 @@ export async function listNotifications(req: AuthRequest, res: Response) {
 
   const take = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
   const unreadOnly = req.query.unreadOnly === "true";
+  const readOnly = req.query.readOnly === "true";
   const cursor = typeof req.query.cursor === "string" ? req.query.cursor : undefined;
 
   const [items, unreadCount] = await Promise.all([
     prisma.notification.findMany({
-      where: { ...audience, ...(unreadOnly ? { isRead: false } : {}) },
+      where: {
+        ...audience,
+        ...(unreadOnly ? { isRead: false } : {}),
+        ...(readOnly ? { isRead: true } : {}),
+      },
       orderBy: { createdAt: "desc" },
       take,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),

@@ -143,6 +143,25 @@ export function createJobRunner(deps: {
 
 export type JobRunner = ReturnType<typeof createJobRunner>;
 
+export type JobActivation = "all" | "acceptance-only" | "none";
+
+/**
+ * Which job runner(s) should start.
+ *   JOBS_ENABLED=1                          → "all" (historical behavior)
+ *   VENDOR_ACCEPTANCE_JOBS_ENABLED=1 alone  → "acceptance-only" (P1-1: the
+ *     vendor-order acceptance timeout runs without activating payout,
+ *     commission, retention, storage, subscription or ad jobs)
+ *   both set                                → "all" — the main runner already
+ *     registers the acceptance job, so the dedicated path must NOT also run
+ *     (duplicate registration is impossible by construction).
+ * Default for both flags is disabled.
+ */
+export function resolveJobActivation(env: NodeJS.ProcessEnv = process.env): JobActivation {
+  if (env.JOBS_ENABLED === "1") return "all";
+  if (env.VENDOR_ACCEPTANCE_JOBS_ENABLED === "1") return "acceptance-only";
+  return "none";
+}
+
 /**
  * Process-wide runner. Jobs are registered by later phases (flash slots,
  * coins 24h switch, ad budget reset). Only starts when JOBS_ENABLED=1.

@@ -42,6 +42,13 @@ router.get("/analytics", AdminOrderController.getAnalytics);
 router.get("/", AdminOrderController.getAll);
 
 /**
+ * Bulk confirm / cancel orders (per-order guarded processing, per-row results)
+ * POST /api/admin-orders/bulk
+ * Body: { action: "confirm"|"cancel", orderIds: string[], reason?: string, category?: string }
+ */
+router.post("/bulk", AdminOrderController.bulkOrderAction);
+
+/**
  * Get orders in the fraud review queue
  * (non-COD, PENDING, no payment record yet — held for manual review)
  * GET /api/admin-orders/fraud-review?page=1
@@ -83,11 +90,35 @@ router.get("/refunds/:refundId", AdminOrderController.getRefundById);
  */
 router.get("/vendor/:vendorId", AdminOrderController.getByVendorId);
 
+// =====================================================
+// VENDOR ORDER ACCEPTANCE (P1-1)
+// Static paths — must stay BEFORE /:id so they are not captured as an id.
+// =====================================================
+
+/**
+ * Acceptance review queue (REJECTED/EXPIRED legs; ?status=PENDING&breachingOnly=1
+ * for the actionable window). GET /api/admin-orders/acceptance-queue
+ */
+router.get("/acceptance-queue", AdminOrderController.getAcceptanceQueue);
+
+/**
+ * Acceptance window setting (hours). GET/PUT /api/admin-orders/acceptance-settings
+ */
+router.get("/acceptance-settings", AdminOrderController.getAcceptanceSettings);
+router.put("/acceptance-settings", AdminOrderController.setAcceptanceSettings);
+
 /**
  * Get a specific order (full detail view)
  * GET /api/admin-orders/:id
  */
 router.get("/:id", AdminOrderController.getById);
+
+/**
+ * Add an internal note to an order (never exposed to customers/vendors)
+ * POST /api/admin-orders/:id/notes
+ * Body: { body: string }
+ */
+router.post("/:id/notes", AdminOrderController.addNote);
 
 // =====================================================
 // ORDER STATUS ACTIONS
@@ -141,6 +172,28 @@ router.patch("/:id/status", AdminOrderController.updateStatus);
 router.patch(
   "/:id/vendor-orders/:vendorOrderId/status",
   AdminOrderController.updateVendorOrderStatus
+);
+
+/**
+ * Acceptance review for a flagged leg (P1-1).
+ * POST /api/admin-orders/:id/vendor-orders/:vendorOrderId/acceptance-review
+ * Body: { action: "REINSTATE" | "CANCEL", note?, reason?, reasonCategory? }
+ * REINSTATE starts a new acceptance attempt; CANCEL cancels the WHOLE order.
+ */
+router.post(
+  "/:id/vendor-orders/:vendorOrderId/acceptance-review",
+  AdminOrderController.reviewAcceptance
+);
+
+/**
+ * Decide a vendor's cancellation request for one vendor order
+ * (approve cancels only that vendor leg; reject keeps it).
+ * POST /api/admin-orders/:id/vendor-orders/:vendorOrderId/cancel-request/:decision
+ * decision = approve | reject. Body: { note?: string }
+ */
+router.post(
+  "/:id/vendor-orders/:vendorOrderId/cancel-request/:decision",
+  AdminOrderController.decideVendorCancelRequest
 );
 
 // =====================================================
@@ -201,6 +254,20 @@ router.post("/seed-platform-coa", AdminOrderController.seedPlatformCOA);
 
 /** Run once per vendor before that vendor's first delivery/refund voucher. */
 router.post("/seed-vendor-coa/:vendorId", AdminOrderController.seedVendorCOA);
+
+/**
+ * Commission and financial summary for an order (admin-only)
+ * GET /api/admin-orders/:id/commission-summary
+ */
+router.get("/:id/commission-summary", AdminOrderController.getOrderCommissionSummary);
+
+/**
+ * Get accounting vouchers for an order (admin-only)
+ * GET /api/admin-orders/:id/vouchers
+ */
+router.get("/:id/vouchers", AdminOrderController.getOrderVouchers);
+
 export default router;
 // PHASE 2 BATCH 1B-1 — reservation TTL job (idempotent; safe to re-run/cron)
 router.post("/reservations/release-stale", AdminOrderController.releaseStaleReservations);
+

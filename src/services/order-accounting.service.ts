@@ -119,9 +119,22 @@ export async function postDeliveryVoucherForVendorOrder(args: {
   let productVat = new Decimal(0);
   let commissionBase = new Decimal(0);
   let commissionVat = new Decimal(0);
+  let aitAmount = new Decimal(0);
   let cogsAmount = new Decimal(0);
   const missingAvgCost: string[] = [];
+  const [vatSetting, aitEnabledSetting, aitRateSetting] = await Promise.all([
+    getSetting("commission_vat_rate"),
+    getSetting("ait_enabled"),
+    getSetting("ait_rate"),
+  ]);
+  const aitEnabled = aitEnabledSetting?.value === "true";
+  const aitRate = aitRateSetting ? Number(aitRateSetting.value) : 0;
+  const override = vatSetting && vatSetting.value !== "same_as_line_tax"
+    ? new Decimal(vatSetting.value).dividedBy(100)
+    : null;
   // PHASE 2 BATCH 1C-2c: per-SKU voucher metadata (spec line_item_details)
+  // Also persists commission & AIT rate snapshots so historical orders remain
+  // auditable and never silently recalculate if rates change later.
   const lineDetails: Array<Record<string, unknown>> = [];
   for (const item of scopedItems) {
     const lineTotal = new Decimal(item.price).times(item.quantity);
@@ -136,6 +149,10 @@ export async function postDeliveryVoucherForVendorOrder(args: {
     const categoryId = item.variant?.product?.categoryId ?? null;
     const resolved = await resolveRate(args.vendorId, categoryId);
     const lineCommission = lineTotal.times(resolved.rate);
+    const lineAit =
+      aitEnabled && Number.isFinite(aitRate) && aitRate > 0
+        ? lineCommission.times(aitRate).dividedBy(100).toDecimalPlaces(2)
+        : new Decimal(0);
     itemsTotal = itemsTotal.plus(lineTotal);
     // line VAT: prefer the snapshotted tax amount; legacy lines compute from
     // the current variant rate (marked LEGACY — sale-time tax not provable).
@@ -144,10 +161,7 @@ export async function postDeliveryVoucherForVendorOrder(args: {
       : lineTotal.times(lineTaxRate);
     productVat = productVat.plus(lineVat);
     commissionBase = commissionBase.plus(lineCommission);
-    const vatSetting = await getSetting("commission_vat_rate");
-    const override = vatSetting && vatSetting.value !== "same_as_line_tax"
-      ? new Decimal(vatSetting.value).dividedBy(100)
-      : null;
+    aitAmount = aitAmount.plus(lineAit);
     commissionVat = commissionVat.plus(
       override ? lineCommission.times(override) : lineCommission.times(lineTaxRate),
     );
@@ -163,14 +177,24 @@ export async function postDeliveryVoucherForVendorOrder(args: {
       cogsAmount = cogsAmount.plus(new Decimal(avgCost).times(item.quantity));
     }
     lineDetails.push({
+      order_item_id: item.id,
       sku_id: item.variantId,
+      category_id: categoryId,
       qty: item.quantity,
       unit_price: new Decimal(item.price).toString(),
+      line_base: lineTotal.toString(),
       tax: hasSnapshot ? lineVat.toString() : null,
       discount: 0, // no order-line discount column exists (order-level only)
       tax_treatment: hasSnapshot
         ? (item.taxTreatment ?? (lineTaxRate.greaterThan(0) ? "STANDARD" : "ZERO"))
         : "LEGACY",
+      commission_rate: Number(resolved.rate.times(100).toFixed(2)),
+      commission_rate_source: resolved.source,
+      commission_amount: lineCommission.toDecimalPlaces(2).toString(),
+      ait_enabled: aitEnabled,
+      ait_rate: aitEnabled ? aitRate : 0,
+      ait_amount: lineAit.toString(),
+      net_earning: lineTotal.minus(lineCommission).minus(lineAit).toDecimalPlaces(2).toString(),
     });
   }
   if (missingAvgCost.length > 0) {
@@ -180,26 +204,105 @@ export async function postDeliveryVoucherForVendorOrder(args: {
     );
   }
 
-  return accountingService.createDeliveryVoucher({
-    orderId: args.orderId,
-    vendorId: args.vendorId,
-    deliveryId: args.deliveryId,
-    lineItemDetails: lineDetails,
-    paymentMethod: args.paymentMethod,
-    productBase: itemsTotal,
-    productVat,
-    shippingBase: new Decimal(args.shippingCost ?? 0),
-    shippingVat: new Decimal(0),
-    commissionBase,
-    commissionVat,
-    courierCostBase: new Decimal(args.courierCharge ?? 0),
-    courierCostVat: new Decimal(0),
-    cogsAmount,
-    discountAmount: args.discountAmount,
-    platformFundedDiscount: args.platformFundedDiscount,
-    deliveryDate: args.deliveryDate,
-    createdBy: !args.createdBy || args.createdBy === "system" ? await systemActorId() : args.createdBy,
+  const createdBy = !args.createdBy || args.createdBy === "system" ? await systemActorId() : args.createdBy;
+
+  // K4 (2026-12-20): the delivery voucher and its CommissionRecord snapshot
+  // rows commit in ONE transaction — a crash can never leave a POSTED voucher
+  // without its records (or vice versa). createMany + eventKey @unique make
+  // provider/webhook retries structurally idempotent.
+  return prisma.$transaction(async (tx) => {
+    const voucherResult: any = await accountingService.createDeliveryVoucher({
+      orderId: args.orderId,
+      vendorId: args.vendorId,
+      deliveryId: args.deliveryId,
+      lineItemDetails: lineDetails,
+      paymentMethod: args.paymentMethod,
+      productBase: itemsTotal,
+      productVat,
+      shippingBase: new Decimal(args.shippingCost ?? 0),
+      shippingVat: new Decimal(0),
+      commissionBase,
+      commissionVat,
+      aitAmount,
+      courierCostBase: new Decimal(args.courierCharge ?? 0),
+      courierCostVat: new Decimal(0),
+      cogsAmount,
+      discountAmount: args.discountAmount,
+      platformFundedDiscount: args.platformFundedDiscount,
+      deliveryDate: args.deliveryDate,
+      createdBy,
+      db: tx,
+    });
+
+    const platformVoucher = voucherResult?.platform;
+    if (platformVoucher?.status === "POSTED") {
+      await recordDeliveryCommissionSnapshots(tx, {
+        orderId: args.orderId,
+        vendorId: args.vendorId,
+        voucherId: platformVoucher.id,
+        lineDetails,
+      });
+    }
+    return voucherResult;
   });
+}
+
+/** K4: CommissionRecord delivery-recognition writer.
+ *  Copies the POSTED delivery voucher's per-line commission snapshot VERBATIM
+ *  (rate percent, amount, source) — it never resolves commission rates and
+ *  never touches vouchers, ledger entries, or vendor balances. This is a
+ *  reporting/reconciliation sub-ledger only. */
+export async function recordDeliveryCommissionSnapshots(
+  tx: any,
+  args: { orderId: string; vendorId: string; voucherId: string; lineDetails: Array<Record<string, any>> },
+) {
+  const skuIds = [...new Set(args.lineDetails.map((d) => d.sku_id).filter(Boolean))] as string[];
+  const variants = skuIds.length
+    ? await tx.productVariant.findMany({
+        where: { id: { in: skuIds } },
+        select: { id: true, productId: true, product: { select: { name: true } } },
+      })
+    : [];
+  const bySku = new Map(variants.map((v: any) => [v.id, v]));
+
+  const seen = new Map<string, number>();
+  const rows: any[] = [];
+  args.lineDetails.forEach((d, idx) => {
+    const rate = Number(d.commission_rate);
+    const amount = Number(d.commission_amount);
+    if (!Number.isFinite(rate) || !Number.isFinite(amount)) return; // no commission evidence — skip, never fabricate
+    const orderItemId = typeof d.order_item_id === "string" ? d.order_item_id : null;
+    let keyPart = orderItemId ?? `line#${idx}`;
+    const dup = seen.get(keyPart) ?? 0;
+    seen.set(keyPart, dup + 1);
+    if (dup > 0) keyPart = `${keyPart}#${dup}`; // deterministic per persisted array order
+    const variant: any = bySku.get(d.sku_id);
+    if (!variant?.productId) {
+      console.warn(`[K4] commission record skipped — no product for sku ${d.sku_id} on order ${args.orderId}`);
+      return;
+    }
+    rows.push({
+      orderId: args.orderId,
+      orderItemId,
+      vendorId: args.vendorId,
+      productId: variant.productId,
+      productName: variant.product?.name ?? "",
+      quantity: Number(d.qty) || 0,
+      productPrice: new Decimal(d.unit_price ?? 0),
+      totalAmount: new Decimal(d.line_base ?? 0),
+      commissionRate: new Decimal(rate),
+      commissionAmount: new Decimal(amount),
+      vatOnCommission: null,
+      voucherId: args.voucherId,
+      eventKey: `crec:${args.voucherId}:${keyPart}`,
+      rateSource: typeof d.commission_rate_source === "string" ? d.commission_rate_source : null,
+      status: "RECOGNIZED",
+      recognizedAt: new Date(),
+    });
+  });
+  if (rows.length) {
+    await tx.commissionRecord.createMany({ data: rows, skipDuplicates: true });
+  }
 }
 
 // commission resolution reused from Batch 1A-2 (single source)
@@ -249,20 +352,71 @@ async function loadVendorReturnItems(vendorReturnId: string, db: any): Promise<R
   }));
 }
 
-async function sumReturnAmounts(items: ReturnLineItem[], vendorId: string) {
+async function loadDeliverySnapshotMap(orderId: string | undefined, vendorId: string, db: any) {
+  const map = new Map<string, { commissionRate: number; aitEnabled: boolean; aitRate: number }>();
+  if (!orderId) return map;
+  const deliveryVouchers = await db.voucher.findMany({
+    where: { orderId, vendorId, eventTrigger: "DELIVERED", entityType: "ADMIN", status: "POSTED" },
+    select: { lineItemDetails: true },
+  });
+  for (const v of deliveryVouchers) {
+    if (!Array.isArray(v.lineItemDetails)) continue;
+    for (const d of v.lineItemDetails as Array<Record<string, any>>) {
+      if (typeof d.commission_rate === "number") {
+        const key = String(d.order_item_id ?? d.sku_id ?? "");
+        if (key) {
+          map.set(key, {
+            commissionRate: d.commission_rate,
+            aitEnabled: Boolean(d.ait_enabled),
+            aitRate: typeof d.ait_rate === "number" ? d.ait_rate : 0,
+          });
+        }
+      }
+    }
+  }
+  return map;
+}
+
+async function sumReturnAmounts(items: ReturnLineItem[], vendorId: string, orderId?: string, db: any = prisma) {
   let productBase = new Decimal(0); let productVat = new Decimal(0);
   let commissionBase = new Decimal(0); let commissionVat = new Decimal(0);
+  let aitAmount = new Decimal(0);
   let cogsToRestore = new Decimal(0);
+  // K4 Phase 2b: per-item commission breakdown — identical math to the totals
+  // above (same lineCommission values), exposed so the CommissionRecord
+  // reversal writer and the voucher's lineItemDetails can allocate the
+  // POSTED commissionBase without re-resolving anything.
+  const perItem: Array<{ orderItemId: string; returnedQty: number; commission: Decimal; commissionVat: Decimal }> = [];
+  const [snapshotMap, aitEnabledSetting, aitRateSetting] = await Promise.all([
+    loadDeliverySnapshotMap(orderId, vendorId, db),
+    getSetting("ait_enabled"),
+    getSetting("ait_rate"),
+  ]);
+  const fallbackAitEnabled = aitEnabledSetting?.value === "true";
+  const fallbackAitRate = aitRateSetting ? Number(aitRateSetting.value) : 0;
+
   for (const item of items) {
     const returnedQty = item.returnedQty ?? item.quantity;
     const lineTotal = new Decimal(item.price).times(returnedQty);
     const lineTaxRate = new Decimal(item.variant?.taxRate ?? 0).dividedBy(100);
-    const resolved = await resolveRate(vendorId, item.variant?.product?.categoryId ?? null);
-    const lineCommission = lineTotal.times(resolved.rate);
+    const snap = snapshotMap.get(item.id) ?? snapshotMap.get(item.variantId);
+    const commFraction = snap
+      ? new Decimal(snap.commissionRate).dividedBy(100)
+      : (await resolveRate(vendorId, item.variant?.product?.categoryId ?? null)).rate;
+    const lineCommission = lineTotal.times(commFraction);
+    const itemAitEnabled = snap ? snap.aitEnabled : fallbackAitEnabled;
+    const itemAitRate = snap ? snap.aitRate : fallbackAitRate;
+    const lineAit =
+      itemAitEnabled && Number.isFinite(itemAitRate) && itemAitRate > 0
+        ? lineCommission.times(itemAitRate).dividedBy(100).toDecimalPlaces(2)
+        : new Decimal(0);
     productBase = productBase.plus(lineTotal);
     productVat = productVat.plus(lineTotal.times(lineTaxRate));
     commissionBase = commissionBase.plus(lineCommission);
-    commissionVat = commissionVat.plus(lineCommission.times(lineTaxRate));
+    const lineCommissionVat = lineCommission.times(lineTaxRate);
+    commissionVat = commissionVat.plus(lineCommissionVat);
+    perItem.push({ orderItemId: item.id, returnedQty, commission: lineCommission, commissionVat: lineCommissionVat });
+    aitAmount = aitAmount.plus(lineAit);
     // PHASE 2 BATCH 1C-3A (F1): refund COGS reverses the SALE-TIME basis —
     // OrderItem.unitCost snapshot. Legacy lines (no snapshot) fall back to the
     // current variant avgCost with a loud warning (basis unprovable).
@@ -275,7 +429,7 @@ async function sumReturnAmounts(items: ReturnLineItem[], vendorId: string) {
       console.warn(`[order-accounting] COGS WARNING: variant ${item.variantId} has null/0 avgCost — return COGS not restored for it.`);
     }
   }
-  return { productBase, productVat, commissionBase, commissionVat, cogsToRestore };
+  return { productBase, productVat, commissionBase, commissionVat, aitAmount, cogsToRestore, perItem };
 }
 
 /** Read-only settlement preview for a CONFIRMED VendorReturn: the exact
@@ -285,9 +439,201 @@ async function sumReturnAmounts(items: ReturnLineItem[], vendorId: string) {
  *  refund's amount BEFORE any voucher is posted. */
 export async function previewReturnSettlement(vendorReturnId: string, db: any = prisma) {
   const items = await loadVendorReturnItems(vendorReturnId, db);
-  const vr = await db.vendorReturn.findUnique({ where: { id: vendorReturnId }, select: { vendorId: true, vendorOrderId: true } });
-  const amounts = await sumReturnAmounts(items, vr!.vendorId);
+  const vr = await db.vendorReturn.findUnique({ where: { id: vendorReturnId }, select: { vendorId: true, vendorOrderId: true, vendorOrder: { select: { orderId: true } } } });
+  const amounts = await sumReturnAmounts(items, vr!.vendorId, vr?.vendorOrder?.orderId, db);
   return { ...amounts, settlement: amounts.productBase.plus(amounts.productVat), vendorId: vr!.vendorId, vendorOrderId: vr!.vendorOrderId };
+}
+
+/** K4 Phase 2b — CommissionRecord reversal writer for a POSTED return voucher.
+ *  The voucher's commissionBase is the authoritative reversal target; original
+ *  RECOGNIZED rows stay immutable and each reversal is a separate REVERSED row
+ *  linked via reversesRecordId. Per item: quantity allocates oldest-first
+ *  (createdAt ASC) capped by remaining quantity; amount is proportional to each
+ *  record's remaining per-unit commission, capped by remaining amount. Any
+ *  voucher commission that cannot be allocated against recognized records is
+ *  returned as an explicit exception — never fabricated into zero-qty rows and
+ *  never silently discarded. Reporting-only: no voucher/ledger/wallet writes. */
+export async function recordReturnCommissionReversals(
+  db: any,
+  args: {
+    orderId: string;
+    vendorId: string;
+    voucherId: string;
+    commissionBase: Decimal | number;
+    perItem: Array<{ orderItemId: string; returnedQty: number; commission: Decimal | number }>;
+  },
+) {
+  const itemIds = [...new Set(args.perItem.map((p) => p.orderItemId))];
+  const empty = { written: 0, exceptions: [] as Array<{ orderItemId: string; amount: string }>, skippedLegacy: [] as string[] };
+  if (!itemIds.length) return empty;
+
+  const all = await db.commissionRecord.findMany({
+    where: { orderItemId: { in: itemIds } },
+    orderBy: { createdAt: "asc" },
+  });
+  const sourcesByItem = new Map<string, any[]>();
+  const usedByRecord = new Map<string, { qty: number; amount: Decimal }>();
+  for (const r of all) {
+    if (r.status === "REVERSED") {
+      if (!r.reversesRecordId) continue;
+      const u = usedByRecord.get(r.reversesRecordId) ?? { qty: 0, amount: new Decimal(0) };
+      u.qty += Number(r.quantity) || 0;
+      u.amount = u.amount.plus(new Decimal(r.commissionAmount?.toString?.() ?? r.commissionAmount ?? 0).abs());
+      usedByRecord.set(r.reversesRecordId, u);
+      continue;
+    }
+    const list = sourcesByItem.get(r.orderItemId) ?? [];
+    list.push(r);
+    sourcesByItem.set(r.orderItemId, list);
+  }
+
+  const rows: any[] = [];
+  const exceptions: Array<{ orderItemId: string; amount: string }> = [];
+  const skippedLegacy: string[] = [];
+  // headroom per pending row for voucher-level paise residual distribution
+  const headroom: Decimal[] = [];
+
+  for (const p of args.perItem) {
+    const sources = (sourcesByItem.get(p.orderItemId) ?? []).map((r) => {
+      const used = usedByRecord.get(r.id) ?? { qty: 0, amount: new Decimal(0) };
+      const remQty = Math.max(0, (Number(r.quantity) || 0) - used.qty);
+      const remAmt = Decimal.max(new Decimal(0), new Decimal(r.commissionAmount?.toString?.() ?? r.commissionAmount ?? 0).minus(used.amount));
+      return { r, remQty, remAmt };
+    }).filter((s) => s.remQty > 0);
+    if (!sources.length) {
+      if (new Decimal(p.commission).greaterThan(0)) {
+        skippedLegacy.push(p.orderItemId);
+        exceptions.push({ orderItemId: p.orderItemId, amount: new Decimal(p.commission).toDecimalPlaces(2).toString() });
+      }
+      continue;
+    }
+
+    // 1) quantity allocation, oldest-first
+    let qLeft = p.returnedQty;
+    const alloc: Array<{ s: (typeof sources)[number]; qty: number }> = [];
+    for (const s of sources) {
+      if (qLeft <= 0) break;
+      const qty = Math.min(s.remQty, qLeft);
+      if (qty > 0) { alloc.push({ s, qty }); qLeft -= qty; }
+    }
+    if (qLeft > 0) {
+      console.warn(`[K4] return commission reversal: item ${p.orderItemId} on voucher ${args.voucherId} returned qty ${p.returnedQty} exceeds recognized qty — excess ${qLeft} unallocated`);
+      exceptions.push({ orderItemId: p.orderItemId, amount: new Decimal(p.commission).times(qLeft).dividedBy(p.returnedQty || 1).toDecimalPlaces(2).toString() });
+    }
+
+    // 2) amount allocation — proportional to deserved (allocQty × remAmt/remQty),
+    //    sequential caps at remAmt; unallocated remainder is an exception.
+    const deserved = alloc.map(({ s, qty }) => ({ s, qty, d: new Decimal(s.remAmt).times(qty).dividedBy(s.remQty) }));
+    const D = deserved.reduce((t, x) => t.plus(x.d), new Decimal(0));
+    let aLeft = new Decimal(p.commission);
+    const shares: Array<{ s: (typeof sources)[number]; qty: number; amount: Decimal }> = [];
+    if (D.greaterThan(0) && aLeft.greaterThan(0)) {
+      let dLeft = D;
+      for (let i = 0; i < deserved.length; i++) {
+        const x = deserved[i];
+        const entitled = i === deserved.length - 1
+          ? aLeft
+          : aLeft.times(x.d).dividedBy(dLeft);
+        const share = Decimal.min(entitled, x.s.remAmt);
+        shares.push({ s: x.s, qty: x.qty, amount: share });
+        aLeft = aLeft.minus(share);
+        dLeft = dLeft.minus(x.d);
+        if (aLeft.lessThanOrEqualTo(0)) break;
+      }
+    }
+    if (aLeft.greaterThan(0)) {
+      exceptions.push({ orderItemId: p.orderItemId, amount: aLeft.toDecimalPlaces(2).toString() });
+    }
+
+    // 3) currency rounding — round each share to 2dp, then distribute the
+    //    item's rounding drift across its rows respecting remAmt headroom
+    //    (positive drift) or non-negative amounts (negative drift). Any drift
+    //    that cannot be placed folds into the item's exception — caps hold.
+    const rounded = shares.map((sh) => ({ ...sh, amount: sh.amount.toDecimalPlaces(2) }));
+    const unroundedSum = shares.reduce((t, sh) => t.plus(sh.amount), new Decimal(0));
+    let drift = unroundedSum.toDecimalPlaces(2).minus(rounded.reduce((t, sh) => t.plus(sh.amount), new Decimal(0)));
+    for (let i = rounded.length - 1; i >= 0 && !drift.isZero(); i--) {
+      const row = rounded[i];
+      const step = drift.isPositive()
+        ? Decimal.min(drift, row.s.remAmt.minus(row.amount))
+        : Decimal.min(drift.abs(), row.amount).times(-1);
+      if (step.isZero()) continue;
+      row.amount = row.amount.plus(step);
+      drift = drift.minus(step);
+    }
+    // aLeft was already pushed as this item's exception above; only stray
+    // rounding drift that could not be placed needs merging in.
+    const strayDrift = drift.abs();
+    if (strayDrift.greaterThan(0)) {
+      const prior = exceptions.filter((e) => e.orderItemId === p.orderItemId);
+      const priorSum = prior.reduce((t, e) => t.plus(e.amount), new Decimal(0));
+      for (const e of prior) exceptions.splice(exceptions.indexOf(e), 1);
+      exceptions.push({
+        orderItemId: p.orderItemId,
+        amount: priorSum.plus(strayDrift).toDecimalPlaces(2).toString(),
+      });
+    }
+
+    for (const sh of rounded) {
+      const src = sh.s.r;
+      rows.push({
+        orderId: args.orderId,
+        orderItemId: p.orderItemId,
+        vendorId: args.vendorId,
+        productId: src.productId,
+        productName: src.productName,
+        quantity: sh.qty,
+        productPrice: new Decimal(src.productPrice?.toString?.() ?? src.productPrice ?? 0),
+        totalAmount: new Decimal(src.productPrice?.toString?.() ?? src.productPrice ?? 0).times(sh.qty),
+        commissionRate: new Decimal(src.commissionRate?.toString?.() ?? src.commissionRate ?? 0),
+        commissionAmount: sh.amount.negated(),
+        vatOnCommission: null,
+        voucherId: args.voucherId,
+        eventKey: `crev:${args.voucherId}:${p.orderItemId}`,
+        rateSource: src.rateSource ?? null,
+        status: "REVERSED",
+        recognizedAt: new Date(),
+        reversedAt: new Date(),
+        reversesRecordId: src.id,
+      });
+      headroom.push(sh.s.remAmt.minus(sh.amount));
+    }
+  }
+
+  // 4) voucher-level paise reconciliation — rows must sum to
+  //    commissionBase MINUS the already-quantified exceptions (unallocatable
+  //    commission is reported, never pushed into rows). Only rounding drift
+  //    remains to distribute; leftovers fold into exceptions.
+  const voucherTarget = new Decimal(args.commissionBase).toDecimalPlaces(2);
+  const exceptionTotal = exceptions.reduce((t, e) => t.plus(e.amount), new Decimal(0));
+  const expectedRowsTotal = voucherTarget.minus(exceptionTotal);
+  let voucherAllocated = rows.reduce((t, r) => t.plus(new Decimal(r.commissionAmount).abs()), new Decimal(0));
+  let drift = expectedRowsTotal.minus(voucherAllocated);
+  for (let i = rows.length - 1; i >= 0 && !drift.isZero(); i--) {
+    // drift > 0 → need MORE reversal magnitude; commissionAmount is stored
+    // negative, so a positive magnitude step subtracts from it.
+    const cur = new Decimal(rows[i].commissionAmount).abs();
+    const step = drift.isPositive()
+      ? Decimal.min(drift, headroom[i])
+      : Decimal.min(drift.abs(), cur).times(-1);
+    if (step.isZero()) continue;
+    rows[i].commissionAmount = new Decimal(rows[i].commissionAmount).minus(step);
+    if (step.isPositive()) headroom[i] = headroom[i].minus(step);
+    drift = drift.minus(step);
+  }
+  if (!drift.isZero()) {
+    const lastItem = args.perItem[args.perItem.length - 1]?.orderItemId ?? "unknown";
+    exceptions.push({ orderItemId: lastItem, amount: drift.abs().toDecimalPlaces(2).toString() });
+    console.warn(`[K4] return commission reversal voucher-level unreconciled amount ${drift.abs().toString()} on voucher ${args.voucherId}`);
+  }
+
+  if (rows.length) {
+    await db.commissionRecord.createMany({ data: rows, skipDuplicates: true });
+  }
+  if (exceptions.length || skippedLegacy.length) {
+    console.warn(`[K4] return commission reversal exceptions on voucher ${args.voucherId}:`, JSON.stringify({ exceptions, skippedLegacy }));
+  }
+  return { written: rows.length, exceptions, skippedLegacy };
 }
 
 export async function postReturnVoucherForOrder(args: {
@@ -348,19 +694,44 @@ export async function postReturnVoucherForOrder(args: {
     if (args.db) await guard(pdb);
     else await prisma.$transaction((tx) => guard(tx));
   }
-  const { productBase, productVat, commissionBase, commissionVat, cogsToRestore } = await sumReturnAmounts(items, args.vendorId);
+  const { productBase, productVat, commissionBase, commissionVat, aitAmount, cogsToRestore, perItem } = await sumReturnAmounts(items, args.vendorId, args.orderId, pdb);
   const isPartial = args.refundAmount !== undefined && new Decimal(args.refundAmount).lessThan(productBase);
   // PHASE 2 BATCH 1C-3A + 1C-5B: COGS reversal uses the sale-time unitCost
   // snapshot × actual returned quantity. The financial refund amount is a
   // SEPARATE concept (recorded on the Refund row) and does NOT scale COGS.
-  return accountingService.createReturnVoucher({
+  const voucherResult = await accountingService.createReturnVoucher({
     orderId: args.orderId, returnId: args.returnId, vendorId: args.vendorId,
     lineItemId: isPartial ? `partial:${args.returnId}` : undefined,
-    productBase, productVat, commissionBase, commissionVat, cogsToRestore,
+    productBase, productVat, commissionBase, commissionVat, aitAmount, cogsToRestore,
     refundMethod: args.paymentMethod === "COD" ? "PG" : "PG",
     createdBy: args.createdBy ?? (await systemActorId()),
     db: args.db,
+    // K4 Phase 2b: persist the per-item commission breakdown on the voucher so
+    // the admin reconciliation report can compare voucher commissionBase
+    // against CommissionRecord reversals without re-resolving rates.
+    lineItemDetails: {
+      commissionReversal: perItem.map((p) => ({
+        order_item_id: p.orderItemId,
+        returned_qty: p.returnedQty,
+        commission: p.commission.toString(),
+        commission_vat: p.commissionVat.toString(),
+      })),
+    },
   });
+  // K4 Phase 2b: CommissionRecord reversal rows share the caller's transaction
+  // and are written only for a POSTED platform voucher (same convention as the
+  // delivery writer). Reporting sub-ledger only — no financial side effects.
+  const platformVoucher = (voucherResult as any)?.platform;
+  if (platformVoucher?.status === "POSTED" && platformVoucher?.id) {
+    await recordReturnCommissionReversals(pdb, {
+      orderId: args.orderId,
+      vendorId: args.vendorId,
+      voucherId: platformVoucher.id,
+      commissionBase,
+      perItem,
+    });
+  }
+  return voucherResult;
 }
 
 // PHASE 2 BATCH 1C-5D — VendorReturn consumption for refunds.

@@ -370,9 +370,11 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
   }
 
   async validatePayment(val_id: string): Promise<SSLCommerzValidationResponse> {
-    const response = await axios.get<SSLCommerzValidationResponse>(
+    // S-2/H-3: credentials in the POST body — never in the URL query string.
+    const response = await axios.post<SSLCommerzValidationResponse>(
       `${BASE_URL}/validator/api/validationserverAPI.php`,
-      { params: { val_id, store_id: STORE_ID, store_passwd: STORE_PASSWORD, format: "json" }, timeout: GATEWAY_HTTP_TIMEOUT_MS },
+      new URLSearchParams({ val_id, store_id: STORE_ID, store_passwd: STORE_PASSWORD, format: "json" }).toString(),
+      { headers: { "Content-Type": "application/x-www-form-urlencoded" }, timeout: GATEWAY_HTTP_TIMEOUT_MS },
     );
     return response.data;
   }
@@ -712,10 +714,10 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
   }
 
   async queryTransactionStatus(tranId: string) {
-    const response = await axios.get(`${BASE_URL}/validator/api/merchantTransIDvalidationAPI.php`, {
-      params: { tran_id: tranId, store_id: STORE_ID, store_passwd: STORE_PASSWORD, format: "json" },
-      timeout: GATEWAY_HTTP_TIMEOUT_MS,
-    });
+    // S-2/H-3: credentials in the POST body — never in the URL query string.
+    const response = await axios.post(`${BASE_URL}/validator/api/merchantTransIDvalidationAPI.php`,
+      new URLSearchParams({ tran_id: tranId, store_id: STORE_ID, store_passwd: STORE_PASSWORD, format: "json" }).toString(),
+      { headers: { "Content-Type": "application/x-www-form-urlencoded" }, timeout: GATEWAY_HTTP_TIMEOUT_MS });
     return response.data;
   }
 
@@ -751,10 +753,10 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
   }
 
   private async validateSSLCommerzPayment(valId: string) {
-    const response = await axios.get(`${BASE_URL}/validator/api/validationserverAPI.php`, {
-      params: { val_id: valId, store_id: STORE_ID, store_passwd: STORE_PASSWORD, format: "json" },
-      timeout: GATEWAY_HTTP_TIMEOUT_MS,
-    });
+    // S-2/H-3: credentials in the POST body — never in the URL query string.
+    const response = await axios.post(`${BASE_URL}/validator/api/validationserverAPI.php`,
+      new URLSearchParams({ val_id: valId, store_id: STORE_ID, store_passwd: STORE_PASSWORD, format: "json" }).toString(),
+      { headers: { "Content-Type": "application/x-www-form-urlencoded" }, timeout: GATEWAY_HTTP_TIMEOUT_MS });
     return response.data as SSLCommerzValidationResponse;
   }
 
@@ -1050,17 +1052,22 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
         //   response) → refund stays PROCESSING; the amount remains reserved
         //   under H1 until reconciliation resolves the outcome.
         try {
-      const response = await axios.get(`${BASE_URL}/validator/api/merchantTransIDvalidationAPI.php`, {
-        params: {
-          bank_tran_id: txn.bankTranId,
+      // S-2/H-3 fix: POST with credentials in the form body — never in the
+      // URL query string (access logs, proxies, error reporters). SSLCommerz
+      // validator endpoints accept POSTed form params identically to GET.
+      const response = await axios.post(
+        `${BASE_URL}/validator/api/merchantTransIDvalidationAPI.php`,
+        new URLSearchParams({
+          bank_tran_id: String(txn.bankTranId),
           refund_trans_id: refund.detail.refundNumber,
-          refund_amount: Number(refund.detail.refundAmount),
+          refund_amount: String(Number(refund.detail.refundAmount)),
           refund_remarks: refund.detail.refundReason,
           store_id: STORE_ID,
           store_passwd: STORE_PASSWORD,
           format: "json",
-        },
-      });
+        }).toString(),
+        { headers: { "Content-Type": "application/x-www-form-urlencoded" } },
+      );
       gatewayResult = response.data;
     } catch (gatewayErr: any) {
       // HTTP-level failure — distinguish definitive rejection from unknown
@@ -1249,14 +1256,15 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
     refundNumber: string,
   ): Promise<{ outcome: "REFUNDED" | "NOT_FOUND" | "UNKNOWN"; refundRefId?: string; status?: string }> {
     try {
-      const response = await axios.get(`${BASE_URL}/validator/api/merchantTransIDvalidationAPI.php`, {
-        params: {
+      // S-2/H-3: credentials in the POST body — never in the URL query string.
+      const response = await axios.post(`${BASE_URL}/validator/api/merchantTransIDvalidationAPI.php`,
+        new URLSearchParams({
           refund_trans_id: refundNumber,
           store_id: STORE_ID,
           store_passwd: STORE_PASSWORD,
           format: "json",
-        },
-      });
+        }).toString(),
+        { headers: { "Content-Type": "application/x-www-form-urlencoded" } });
       const d: any = response.data;
       const refId = d?.refund_ref_id ?? d?.refundRefId ?? null;
       const status = String(d?.status ?? d?.refund_status ?? "").toLowerCase();
@@ -1278,9 +1286,10 @@ console.log("SSLCommerz gw response:", JSON.stringify(response.data.gw, null, 2)
     if (!refund?.detail?.sslRefundRefId) {
       return { source: "internal", status: refund?.status ?? "NOT_FOUND" };
     }
-    const response = await axios.get(`${BASE_URL}/validator/api/merchantTransIDvalidationAPI.php`, {
-      params: { refund_ref_id: refund.detail.sslRefundRefId, store_id: STORE_ID, store_passwd: STORE_PASSWORD, format: "json" },
-    });
+    // S-2/H-3: credentials in the POST body — never in the URL query string.
+    const response = await axios.post(`${BASE_URL}/validator/api/merchantTransIDvalidationAPI.php`,
+      new URLSearchParams({ refund_ref_id: refund.detail.sslRefundRefId, store_id: STORE_ID, store_passwd: STORE_PASSWORD, format: "json" }).toString(),
+      { headers: { "Content-Type": "application/x-www-form-urlencoded" } });
     return { source: "sslcommerz", internal: refund, gateway: response.data };
   }
 

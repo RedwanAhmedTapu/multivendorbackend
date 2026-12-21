@@ -22,16 +22,10 @@ export class OrderController {
           .status(400)
           .json({ success: false, error: "userAddressId is required" });
       }
-      const validMethods = [
-        "COD",
-        "SSLCOMMERZ",
-        "EPS",
-        "BKASH",
-        "NAGAD",
-        "ROCKET",
-        "WALLET",
-        "BANK_TRANSFER",
-      ];
+      // COD plus the method of the currently active gateway — the service
+      // re-validates against PaymentProvider.isActive (manual wallet/bank
+      // methods have no verification path and are always refused).
+      const validMethods = ["COD", "SSLCOMMERZ", "EPS"];
       if (!paymentMethod || !validMethods.includes(paymentMethod)) {
         return res
           .status(400)
@@ -78,7 +72,7 @@ export class OrderController {
           data: { quote: error.quote },
         });
       }
-      return res.status(400).json({ success: false, error: error.message });
+      return res.status(400).json({ success: false, code: error.code, error: error.message });
     }
   }
 

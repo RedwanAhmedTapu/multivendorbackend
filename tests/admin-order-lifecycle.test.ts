@@ -154,6 +154,14 @@ function installWorld(w: World, opts: { p2034Once?: boolean } = {}) {
           return { count: data.length };
         },
       },
+      // P1-1: cancellation paths also append acceptance events.
+      vendorOrderAcceptanceEvent: {
+        createMany: async ({ data }: any) => {
+          w.writes.push("vendorOrderAcceptanceEvent.createMany");
+          return { count: data.length };
+        },
+        create: async ({ data }: any) => data,
+      },
       courierOrder: {
         updateMany: async ({ where, data }: any) => {
           w.writes.push("courierOrder.updateMany");
@@ -286,6 +294,7 @@ function stubVendorOrder(status: string, opts: { raced?: boolean } = {}) {
       },
       order: { update: async () => (log.push("order.recalc"), {}) },
       vendorOrderStatusEvent: { create: async ({ data }: any) => (log.push("statusEvent"), data) },
+      vendorOrderAcceptanceEvent: { create: async ({ data }: any) => (log.push("acceptanceEvent"), data), createMany: async () => ({ count: 0 }) },
       auditLog: { create: async ({ data }: any) => (log.push(`audit:${data.action}`), data) },
     });
   });
@@ -298,7 +307,10 @@ for (const [from, to] of [["CONFIRMED", "PROCESSING"], ["PROCESSING", "PACKAGING
     try {
       const out = await AdminOrderService.updateVendorOrderStatus("O1", "VO1", "A1", to as any);
       assert.deepEqual(out, { success: true, oldStatus: from, newStatus: to });
-      assert.deepEqual(env.claims[0].where, { id: "VO1", orderId: "O1", status: from });
+      // P1-1: CONFIRMED→PROCESSING additionally requires acceptanceStatus='PENDING'.
+      const expectedWhere: Row = { id: "VO1", orderId: "O1", status: from };
+      if (from === "CONFIRMED" && to === "PROCESSING") expectedWhere.acceptanceStatus = "PENDING";
+      assert.deepEqual(env.claims[0].where, expectedWhere);
       // Phase 1 capture: the first PROCESSING move also stamps acceptedAt.
       assert.deepEqual(env.claims[0].data.status, to);
       if (to === "PROCESSING") {

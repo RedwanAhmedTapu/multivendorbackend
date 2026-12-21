@@ -49,13 +49,15 @@ function install(w: World, gateway: (url: string, params: Row) => any) {
     o[k] = v;
     restores.push(() => (o[k] = orig));
   };
-  set(axios, "get", async (url: string, cfg: Row) => {
+  // S-2/H-3: validator calls are POSTs — params arrive URL-encoded in the body.
+  set(axios, "post", async (url: string, body?: any) => {
     w.queries.push(url.split("/").pop()!);
-    const out = gateway(url, cfg?.params ?? {});
+    const params = Object.fromEntries(new URLSearchParams(String(body)));
+    const out = gateway(url, params);
     if (out instanceof Error) throw out;
     return { data: out };
   });
-  set(axios, "post", async () => assert.fail("no POST to a gateway"));
+  set(axios, "get", async () => assert.fail("no GET to a gateway — credentials must not ride the URL"));
   for (const db of [paymentServiceDb, paymentGatewayDb, sharedDb] as any[]) {
     for (const model of ["warehouseStock", "productVariant", "stockMovement", "orderItemAllocation"]) {
       for (const m of ["update", "updateMany", "create", "upsert", "delete", "deleteMany"]) set(db[model], m, async () => assert.fail(`unexpected ${model}.${m}`));

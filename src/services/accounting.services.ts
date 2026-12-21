@@ -1439,6 +1439,7 @@ async rejectVoucher(voucherId: string, rejectedBy: string, reason: string) {
     shippingVat: Decimal | number;
     commissionBase: Decimal | number; // computed on discounted base per spec
     commissionVat: Decimal | number;
+    aitAmount?: Decimal | number; // AIT withheld on platform commission
     courierCostBase: Decimal | number;
     courierCostVat: Decimal | number;
     cogsAmount: Decimal | number;
@@ -1448,6 +1449,10 @@ async rejectVoucher(voucherId: string, rejectedBy: string, reason: string) {
     lineItemDetails?: any; // PHASE 2 BATCH 1C-2c: per-SKU sale-time tax snapshot
     deliveryDate?: Date;
     createdBy?: string;
+    /** K4: caller-owned transaction client — when provided, the paired
+     *  voucher posts on it so companion writes (CommissionRecord) commit
+     *  atomically with the voucher. */
+    db?: any;
   }) {
     const productBase = d(data.productBase);
     const productVat = d(data.productVat);
@@ -1455,6 +1460,7 @@ async rejectVoucher(voucherId: string, rejectedBy: string, reason: string) {
     const shippingVat = d(data.shippingVat);
     const commissionBase = d(data.commissionBase);
     const commissionVat = d(data.commissionVat);
+    const aitAmount = d(data.aitAmount);
     const courierBase = d(data.courierCostBase);
     const courierVat = d(data.courierCostVat);
     const cogs = d(data.cogsAmount);
@@ -1463,13 +1469,14 @@ async rejectVoucher(voucherId: string, rejectedBy: string, reason: string) {
     const vendorDiscountShare = discount.minus(platformDiscountShare);
 
     const escrowOrCollection = productBase.plus(productVat).plus(shippingBase).plus(shippingVat);
-const netCommission = commissionBase.plus(commissionVat);
+    const netCommission = commissionBase.plus(commissionVat);
 
-const vendorPayable = productBase
-  .plus(productVat)
-  .minus(netCommission)
-  .plus(platformDiscountShare);
-const courierTotal = courierBase.plus(courierVat);
+    const vendorPayable = productBase
+      .plus(productVat)
+      .minus(netCommission)
+      .minus(aitAmount)
+      .plus(platformDiscountShare);
+    const courierTotal = courierBase.plus(courierVat);
 
     const platformEscrowLine: JournalEntryInput =
       data.paymentMethod === "COD"
@@ -1487,6 +1494,9 @@ const courierTotal = courierBase.plus(courierVat);
     platformEntries.push({ accountName: "Vendor Payables", accountClass: "LIABILITY", credit: vendorPayable, description: "Owed to vendor" });
     platformEntries.push({ accountName: "Platform Commission Income", accountClass: "INCOME", credit: commissionBase, description: "Commission earned" });
     platformEntries.push({ accountName: "Output Tax Payable (VAT/GST)", accountClass: "LIABILITY", credit: commissionVat, description: "VAT on commission" });
+    if (aitAmount.greaterThan(0)) {
+      platformEntries.push({ accountName: "Advance Income Tax (AIT) Payable", accountClass: "LIABILITY", credit: aitAmount, description: "AIT withheld on platform commission" });
+    }
     if (!data.freeShippingPlatformAbsorbed && shippingBase.greaterThan(0)) {
       platformEntries.push({ accountName: "Courier Delivery Income", accountClass: "INCOME", credit: shippingBase, description: "Shipping income base" });
       platformEntries.push({ accountName: "Output Tax Payable (VAT/GST)", accountClass: "LIABILITY", credit: shippingVat, description: "VAT on shipping" });
@@ -1501,6 +1511,9 @@ const courierTotal = courierBase.plus(courierVat);
       { accountName: "Platform Commission Expense", accountClass: "EXPENSE", debit: commissionBase, description: "Commission expense" },
       { accountName: "Input Tax Recoverable (VAT/GST)", accountClass: "ASSET", debit: commissionVat, description: "VAT on commission" },
     ];
+    if (aitAmount.greaterThan(0)) {
+      vendorEntries.push({ accountName: "Advance Income Tax (AIT) Deducted", accountClass: "ASSET", debit: aitAmount, description: "AIT deducted at source on commission" });
+    }
     if (vendorDiscountShare.greaterThan(0)) {
       vendorEntries.push({ accountName: "Vendor Funded Discounts", accountClass: "INCOME", debit: vendorDiscountShare, description: "Discount given (contra-income)" });
     }
@@ -1539,7 +1552,7 @@ const courierTotal = courierBase.plus(courierVat);
         voucherDate: data.deliveryDate,
         entries: vendorEntries,
       },
-    });
+    }, data.db);
   }
 
   // ============================================================
@@ -1557,6 +1570,7 @@ const courierTotal = courierBase.plus(courierVat);
     productVat: Decimal | number;
     commissionBase: Decimal | number;
     commissionVat: Decimal | number;
+    aitAmount?: Decimal | number;
     pgFeeNonRefundable: Decimal | number;
     returnCourierBase: Decimal | number;
     returnCourierVat: Decimal | number;
@@ -1565,11 +1579,13 @@ const courierTotal = courierBase.plus(courierVat);
     returnDate?: Date;
     createdBy?: string;
     db?: any; // caller-owned transaction client — paired vouchers + payable sync join it
+    lineItemDetails?: any; // K4 Phase 2b: per-item commission breakdown for reconciliation reporting
   }) {
     const productBase = d(data.productBase);
     const productVat = d(data.productVat);
     const commissionBase = d(data.commissionBase);
     const commissionVat = d(data.commissionVat);
+    const aitAmount = d(data.aitAmount);
     const pgFee = d(data.pgFeeNonRefundable);
     const returnCourierBase = d(data.returnCourierBase);
     const returnCourierVat = d(data.returnCourierVat);
@@ -1586,6 +1602,12 @@ const courierTotal = courierBase.plus(courierVat);
       { accountName: "Platform Commission Income", accountClass: "INCOME", debit: commissionBase, description: "Reverse commission base" },
       { accountName: "Output Tax Payable (VAT/GST)", accountClass: "LIABILITY", debit: commissionVat, description: "Reverse VAT on commission" },
       { accountName: "Vendor Payables", accountClass: "LIABILITY", credit: netCommission, description: "Restore commission to vendor" },
+      ...(aitAmount.greaterThan(0)
+        ? [
+            { accountName: "Advance Income Tax (AIT) Payable", accountClass: "LIABILITY" as const, debit: aitAmount, description: "Reverse AIT withheld on commission" },
+            { accountName: "Vendor Payables", accountClass: "LIABILITY" as const, credit: aitAmount, description: "Restore AIT to vendor" },
+          ]
+        : []),
       { accountName: "Vendor Payables", accountClass: "LIABILITY", debit: pgFee, description: "Charge vendor for non-refundable PG fee" },
       { accountName: "Payment Gateway Fees Expense", accountClass: "EXPENSE", credit: pgFee, description: "Reverse original PG fee" },
       { accountName: "Courier Return Delivery Expense", accountClass: "EXPENSE", debit: returnCourierBase, description: "Accrue return-leg courier cost" },
@@ -1603,6 +1625,12 @@ const courierTotal = courierBase.plus(courierVat);
       { accountName: "Receivable from Platform", accountClass: "ASSET", debit: netCommission, description: "Restore net commission" },
       { accountName: "Platform Commission Expense", accountClass: "EXPENSE", credit: commissionBase, description: "Reverse commission base" },
       { accountName: "Input Tax Recoverable (VAT/GST)", accountClass: "ASSET", credit: commissionVat, description: "Reverse VAT on commission" },
+      ...(aitAmount.greaterThan(0)
+        ? [
+            { accountName: "Receivable from Platform", accountClass: "ASSET" as const, debit: aitAmount, description: "Restore AIT deducted" },
+            { accountName: "Advance Income Tax (AIT) Deducted", accountClass: "ASSET" as const, credit: aitAmount, description: "Reverse AIT on returned items" },
+          ]
+        : []),
       { accountName: "PG Fee / Shortfall Expense", accountClass: "EXPENSE", debit: pgFee, description: "Vendor bears lost PG fee" },
       { accountName: "Receivable from Platform", accountClass: "ASSET", credit: pgFee, description: "Reduce receivable for PG fee" },
       { accountName: "Courier Return/Forward Expense", accountClass: "EXPENSE", debit: returnCourierBase, description: "Vendor bears return shipping" },
@@ -1626,6 +1654,7 @@ const courierTotal = courierBase.plus(courierVat);
       orderId: data.orderId,
       customerId: data.customerId,
       createdBy: data.createdBy,
+      lineItemDetails: data.lineItemDetails,
       platform: {
         voucherType: "RETURN",
         narration: `${data.lineItemId ? "Partial" : "Full"} return — Order #${data.orderId}`,

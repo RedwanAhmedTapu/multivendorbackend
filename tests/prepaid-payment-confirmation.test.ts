@@ -39,9 +39,9 @@ function world(over: { order?: Row; payment?: Row } = {}) {
     order: { id: "O1", userId: "U1", status: "PENDING", paymentStatus: "PENDING", paymentmethod: "SSLCOMMERZ", totalAmount: 1500, ...over.order } as Row,
     vendorOrders: [
       // Placement reserved stock: every live item has its allocation rows (the cancelled one released them).
-      { id: "VO1", orderId: "O1", vendorId: "V1", status: "PENDING", items: [{ id: "OI1", allocations: [{ id: "AL1" }] }] },
-      { id: "VO2", orderId: "O1", vendorId: "V2", status: "PENDING", items: [{ id: "OI2", allocations: [{ id: "AL2" }] }] },
-      { id: "VO3", orderId: "O1", vendorId: "V3", status: "CANCELLED", items: [{ id: "OI3", allocations: [] }] },
+      { id: "VO1", orderId: "O1", vendorId: "V1", status: "PENDING", acceptanceStatus: "PENDING", items: [{ id: "OI1", allocations: [{ id: "AL1" }] }] },
+      { id: "VO2", orderId: "O1", vendorId: "V2", status: "PENDING", acceptanceStatus: "PENDING", items: [{ id: "OI2", allocations: [{ id: "AL2" }] }] },
+      { id: "VO3", orderId: "O1", vendorId: "V3", status: "CANCELLED", acceptanceStatus: "NOT_APPLICABLE", items: [{ id: "OI3", allocations: [] }] },
     ] as Row[],
     payment: { id: "PAY1", orderId: "O1", status: "PENDING", amount: 1500, method: "SSLCOMMERZ", meta: { type: "order_payment" }, paymentProviderId: null, ...over.payment } as Row,
     txn: { tranId: "T1", paymentId: "PAY1", status: "PENDING" } as Row,
@@ -106,6 +106,8 @@ function install(w: World, opts: { failAccounting?: boolean } = {}) {
     );
     s.set(db.vendorOrderStatusEvent, "createMany", async ({ data }: Row) => ({ count: data.length }));
     s.set(db.vendorOrderStatusEvent, "create", async ({ data }: Row) => data);
+    s.set(db.vendorOrderAcceptanceEvent, "createMany", async ({ data }: Row) => ({ count: data.length }));
+    s.set(db.vendorOrderAcceptanceEvent, "create", async ({ data }: Row) => data);
     s.set(db.payment, "findUnique", async ({ where }: Row) => (where.id === w.payment.id ? { ...w.payment } : null));
     s.set(db.payment, "findUniqueOrThrow", async () => ({ ...w.payment }));
     s.set(db.payment, "update", async ({ data }: Row) => (Object.assign(w.payment, data), { ...w.payment }));

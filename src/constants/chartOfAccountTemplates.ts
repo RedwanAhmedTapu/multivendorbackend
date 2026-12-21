@@ -26,6 +26,7 @@ export const PLATFORM_ACCOUNTS: AccountSeed[] = [
   { code: 'ADM-LIB-0004', name: 'Payable to Payment Gateway (Refunds)',         accountClass: AccountClass.LIABILITY, accountType: AccountTypeInAccounting.CURRENT_LIABILITY, group: AccountGroup.ACCOUNTS_PAYABLE, nature: AccountNature.CREDIT },
   { code: 'ADM-LIB-0005', name: 'Store Credit Liability',                       accountClass: AccountClass.LIABILITY, accountType: AccountTypeInAccounting.CURRENT_LIABILITY, group: AccountGroup.ACCOUNTS_PAYABLE, nature: AccountNature.CREDIT },
   { code: 'ADM-LIB-0006', name: 'Output Tax Payable (VAT/GST)',                 accountClass: AccountClass.LIABILITY, accountType: AccountTypeInAccounting.CURRENT_LIABILITY, group: AccountGroup.STATUTORY,        nature: AccountNature.CREDIT },
+  { code: 'ADM-LIB-0007', name: 'Advance Income Tax (AIT) Payable',             accountClass: AccountClass.LIABILITY, accountType: AccountTypeInAccounting.CURRENT_LIABILITY, group: AccountGroup.STATUTORY,        nature: AccountNature.CREDIT },
 
   { code: 'ADM-INC-0001', name: 'Platform Commission Income', accountClass: AccountClass.INCOME, accountType: AccountTypeInAccounting.INCOME, nature: AccountNature.CREDIT },
   { code: 'ADM-INC-0002', name: 'Courier Delivery Income',     accountClass: AccountClass.INCOME, accountType: AccountTypeInAccounting.INCOME, nature: AccountNature.CREDIT },
@@ -51,6 +52,7 @@ export const VENDOR_ACCOUNT_TEMPLATE: AccountSeed[] = [
   { code: 'VND-AST-0002', name: 'Cash at Bank Account',            accountClass: AccountClass.ASSET, accountType: AccountTypeInAccounting.CURRENT_ASSET, group: AccountGroup.CASH_AND_BANK,        nature: AccountNature.DEBIT },
   { code: 'VND-AST-0003', name: 'Input Tax Recoverable (VAT/GST)', accountClass: AccountClass.ASSET, accountType: AccountTypeInAccounting.CURRENT_ASSET, group: AccountGroup.STATUTORY,            nature: AccountNature.DEBIT },
   { code: 'VND-AST-0004', name: 'Inventory Asset (Goods)',         accountClass: AccountClass.ASSET, accountType: AccountTypeInAccounting.CURRENT_ASSET, nature: AccountNature.DEBIT },
+  { code: 'VND-AST-0005', name: 'Advance Income Tax (AIT) Deducted', accountClass: AccountClass.ASSET, accountType: AccountTypeInAccounting.CURRENT_ASSET, group: AccountGroup.STATUTORY,            nature: AccountNature.DEBIT },
 
   { code: 'VND-LIB-0001', name: 'Output Tax Payable (VAT/GST)', accountClass: AccountClass.LIABILITY, accountType: AccountTypeInAccounting.CURRENT_LIABILITY, group: AccountGroup.STATUTORY, nature: AccountNature.CREDIT },
 

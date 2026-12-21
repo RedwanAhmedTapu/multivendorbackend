@@ -37,11 +37,14 @@ const el = (over: Row = {}) => ({ tran_id: T, status: "VALID", val_id: "VAL_1", 
 const ok = (elements: unknown, extra: Row = {}) => ({ APIConnect: "DONE", no_of_trans_found: Array.isArray(elements) ? elements.length : 0, element: elements, ...extra });
 
 async function outcome(reply: unknown) {
-  const orig = axios.get;
+  const orig = axios.post;
   const urls: string[] = [];
-  (axios as any).get = async (url: string, cfg: Row) => {
+  // S-2/H-3: the query API is called with POST; credentials/params travel in
+  // the URL-encoded body, never the URL.
+  (axios as any).post = async (url: string, body: any) => {
     urls.push(url);
-    assert.equal(cfg?.params?.tran_id, T, "the query names the transaction");
+    const params = Object.fromEntries(new URLSearchParams(String(body)));
+    assert.equal(params.tran_id, T, "the query names the transaction");
     if (reply instanceof Error) throw reply;
     return { data: reply };
   };
@@ -50,7 +53,7 @@ async function outcome(reply: unknown) {
     assert.ok(urls.every((u) => /\/validator\/api\/merchantTransIDvalidationAPI\.php$/.test(u)), "only the query API");
     return out;
   } finally {
-    (axios as any).get = orig;
+    (axios as any).post = orig;
   }
 }
 
@@ -126,7 +129,7 @@ test("a PAID reading is never trusted alone: a val_id whose validation names ano
     set(db.payment, "update", async () => (writes.push("payment"), {}));
     set(db, "$transaction", async () => (writes.push("tx"), assert.fail("nothing may be settled")));
   }
-  set(axios, "get", async (url: string) =>
+  set(axios, "post", async (url: string, body?: any) =>
     /merchantTransIDvalidationAPI/.test(url)
       ? { data: ok([el()]) }
       : { data: { status: "VALID", tran_id: "TXN_SOMEONE_ELSE", val_id: "VAL_1", amount: "1500.00", currency: "BDT", currency_type: "BDT", currency_amount: "1500.00" } },

@@ -1,6 +1,7 @@
 // controllers/vendor.order.controller.ts
 import type { Request, Response } from "express";
 import { VendorOrderService, VendorOrderStatusConflictError, CodReviewRequiredError } from "../services/vendor.order.service.ts";
+import { vendorOrderAcceptanceService } from "../modules/vendor-order-acceptance/service.ts";
 import type { OrderStatus, FulfillmentStatus } from "@prisma/client";
 
 /**
@@ -46,6 +47,7 @@ export const VendorOrderController = {
         search: req.query.search as string | undefined,
         fromDate: req.query.fromDate as string | undefined,
         toDate: req.query.toDate as string | undefined,
+        acceptanceStatus: req.query.acceptanceStatus as string | undefined,
       });
 
       return res.json({
@@ -472,4 +474,102 @@ async confirmReturnReceipt(req: Request, res: Response) {
     return res.status(400).json({ success: false, message: error.message || "Failed to confirm return receipt" });
   }
 },
+
+  /**
+   * Vendor requests cancellation of THEIR vendor order (out of stock etc.).
+   * POST /api/vendor-orders/:vendorOrderId/cancel-request
+   * Body: { reason: string }
+   * Nothing is cancelled here — an admin approves/rejects it; approval runs
+   * the guarded per-vendor-order cancellation (stock release + recalc).
+   */
+  async requestCancellation(req: Request, res: Response) {
+    try {
+      const vendorId = req.user?.vendorId;
+      if (!vendorId) return res.status(400).json({ success: false, message: "Vendor ID not found in token" });
+      const { vendorOrderId } = req.params;
+      const requesterId = (req.user as any)?.rawId ?? (req.user as any)?.id;
+      const result = await VendorOrderService.requestCancellation(
+        vendorOrderId,
+        vendorId,
+        requesterId,
+        String(req.body?.reason ?? ""),
+      );
+      return res.json({ success: true, data: result, message: "Cancellation request submitted for review" });
+    } catch (error: any) {
+      if (error.message === "Unauthorized") return res.status(403).json({ success: false, message: "Access denied" });
+      if (error.message === "Vendor order not found") return res.status(404).json({ success: false, message: error.message });
+      return res.status(400).json({ success: false, message: error.message || "Failed to submit cancellation request" });
+    }
+  },
+
+  // =====================================================
+  // ORDER ACCEPTANCE (P1-1)
+  // =====================================================
+
+  /**
+   * Vendor accepts a CONFIRMED leg awaiting acceptance — guarded
+   * CONFIRMED→PROCESSING while acceptanceStatus='PENDING'.
+   * POST /api/vendor-orders/:vendorOrderId/accept
+   */
+  async acceptOrder(req: Request, res: Response) {
+    try {
+      const vendorId = req.user?.vendorId;
+      if (!vendorId) return res.status(400).json({ success: false, message: "Vendor ID not found in token" });
+      const { vendorOrderId } = req.params;
+      const updated = await vendorOrderAcceptanceService.accept(vendorOrderId, vendorId);
+      return res.json({ success: true, data: updated, message: "Order accepted and moved to processing" });
+    } catch (error: any) {
+      if (error?.code === "ACCEPTANCE_NOT_PENDING") {
+        return res.status(409).json({ success: false, code: error.code, message: error.message });
+      }
+      if (error.message === "Unauthorized") return res.status(403).json({ success: false, message: "Access denied" });
+      if (error.message === "Vendor order not found") return res.status(404).json({ success: false, message: error.message });
+      console.error("VendorOrderController.acceptOrder error:", error);
+      return res.status(400).json({ success: false, message: error.message || "Failed to accept order" });
+    }
+  },
+
+  /**
+   * Vendor rejects a CONFIRMED leg awaiting acceptance with a mandatory
+   * reason. Flags the leg for admin review — no cancellation, stock, or
+   * payment side effects.
+   * POST /api/vendor-orders/:vendorOrderId/reject
+   * Body: { reason: string }
+   */
+  async rejectOrder(req: Request, res: Response) {
+    try {
+      const vendorId = req.user?.vendorId;
+      if (!vendorId) return res.status(400).json({ success: false, message: "Vendor ID not found in token" });
+      const requesterId = (req.user as any)?.rawId ?? (req.user as any)?.id;
+      const { vendorOrderId } = req.params;
+      const result = await vendorOrderAcceptanceService.reject(
+        vendorOrderId,
+        vendorId,
+        requesterId,
+        String(req.body?.reason ?? ""),
+      );
+      return res.json({ success: true, data: result, message: "Rejection recorded — awaiting admin review" });
+    } catch (error: any) {
+      if (error?.code === "ACCEPTANCE_NOT_PENDING") {
+        return res.status(409).json({ success: false, code: error.code, message: error.message });
+      }
+      if (error.message === "Unauthorized") return res.status(403).json({ success: false, message: "Access denied" });
+      if (error.message === "Vendor order not found") return res.status(404).json({ success: false, message: error.message });
+      return res.status(400).json({ success: false, message: error.message || "Failed to reject order" });
+    }
+  },
+
+  async getCommissionSummary(req: Request, res: Response) {
+    try {
+      const { vendorOrderId } = req.params;
+      const vendorId = (req as any).user?.vendorId;
+      if (!vendorId) return res.status(403).json({ success: false, message: "Unauthorized" });
+      const data = await VendorOrderService.getCommissionSummary(vendorOrderId, vendorId);
+      if (!data) return res.status(404).json({ success: false, message: "Order not found" });
+      return res.json({ success: true, data });
+    } catch (e: any) {
+      if (e.message === "Unauthorized") return res.status(403).json({ success: false, message: "Unauthorized" });
+      return res.status(500).json({ success: false, message: e.message });
+    }
+  },
 };

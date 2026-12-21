@@ -137,6 +137,12 @@ function install(w: World, opts: { p2034Once?: boolean; courierClaimedAtWrite?: 
           return { count: data.length };
         },
       },
+      vendorOrderAcceptanceEvent: {
+        createMany: async ({ data }: any) => {
+          w.writes.push("vendorOrderAcceptanceEvent.createMany");
+          return { count: data.length };
+        },
+      },
       courierOrder: {
         updateMany: async ({ where, data }: any) => {
           w.writes.push("courierOrder.updateMany");

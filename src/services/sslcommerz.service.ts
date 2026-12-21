@@ -110,16 +110,16 @@ export class SSLCommerzService {
 
   static async validatePayment(val_id: string) {
     try {
-      const response = await axios.get(
+      // S-2/H-3: credentials travel in the POST body, never the URL query.
+      const response = await axios.post(
         `${BASE_URL}/validator/api/validationserverAPI.php`,
-        {
-          params: {
-            val_id,
-            store_id: STORE_ID,
-            store_passwd: STORE_PASSWORD,
-            format: "json",
-          },
-        }
+        new URLSearchParams({
+          val_id,
+          store_id: STORE_ID,
+          store_passwd: STORE_PASSWORD,
+          format: "json",
+        }).toString(),
+        { headers: { "Content-Type": "application/x-www-form-urlencoded" } }
       );
 
       return response.data;
@@ -131,16 +131,15 @@ export class SSLCommerzService {
 
   static async queryByTransactionId(tran_id: string) {
     try {
-      const response = await axios.get(
+      const response = await axios.post(
         `${BASE_URL}/validator/api/merchantTransIDvalidationAPI.php`,
-        {
-          params: {
-            tran_id,
-            store_id: STORE_ID,
-            store_passwd: STORE_PASSWORD,
-            format: "json",
-          },
-        }
+        new URLSearchParams({
+          tran_id,
+          store_id: STORE_ID,
+          store_passwd: STORE_PASSWORD,
+          format: "json",
+        }).toString(),
+        { headers: { "Content-Type": "application/x-www-form-urlencoded" } }
       );
 
       return response.data;

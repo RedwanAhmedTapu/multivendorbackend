@@ -22,6 +22,7 @@ import { effectivePrice, samePrice } from "../modules/shared/pricing.ts";
 import { lockRefundableBalance, newRefundNumber, refundIdempotencyKeysEnabled, REFUND_EPSILON } from "./refund-balance.ts";
 import { lockOrderForReservation } from "./order-reservation.ts";
 import { promisedDispatchAt } from "../modules/vendor-performance/dispatch-sla.ts";
+import { resolveAcceptanceDeadline } from "../modules/vendor-order-acceptance/deadline.ts";
 import { normalizeBdPhone } from "../lib/phone.ts";
 const prisma = new PrismaClient();
 const accountingService = new AccountingService();
@@ -80,6 +81,42 @@ export type CancelBlockedReason = "ALREADY_CANCELLED" | "DISPATCHED" | "COURIER_
 
 /** Online-payment window: unpaid online orders must be paid within 30 min of creation. */
 export const PAYMENT_WINDOW_MS = 30 * 60 * 1000;
+
+/**
+ * Checkout payment methods. COD is always allowed. Online checkout only
+ * accepts the method of the CURRENTLY ACTIVE payment gateway — the manual
+ * wallet/bank methods in the PaymentMethod enum (BKASH, NAGAD, ROCKET,
+ * WALLET, BANK_TRANSFER) have no verification path, so an order placed with
+ * one could never be paid or confirmed; they are rejected before any stock
+ * is reserved. Provider name → order paymentmethod (mirrors the checkout
+ * UI's mapping in app/(storefront)/checkout/page.tsx).
+ */
+const CHECKOUT_METHOD_BY_PROVIDER: Record<string, PaymentMethod> = {
+  SSLCOMMERZ: PaymentMethod.SSLCOMMERZ,
+  EPS: PaymentMethod.EPS,
+};
+
+/** Throws a 400-status error when the requested method can't be checked out with. */
+async function assertCheckoutPaymentMethod(paymentMethod: PaymentMethod) {
+  if (paymentMethod === PaymentMethod.COD) return;
+  const provider = await prisma.paymentProvider.findFirst({
+    where: { isActive: true },
+    select: { name: true },
+  });
+  const gatewayMethod = provider
+    ? CHECKOUT_METHOD_BY_PROVIDER[String(provider.name ?? "").toUpperCase()]
+    : undefined;
+  if (!gatewayMethod || gatewayMethod !== paymentMethod) {
+    const err = new Error(
+      provider
+        ? "This payment method is not available for checkout — please pay online or choose cash on delivery."
+        : "Online payment is not available right now — please choose cash on delivery or try again later.",
+    );
+    (err as any).statusCode = 400;
+    (err as any).code = "PAYMENT_METHOD_UNAVAILABLE";
+    throw err;
+  }
+}
 
 /** Pay Now: a PENDING order whose payment is PENDING, paid online (startPayNow re-checks under a lock). */
 export function payNowEligible(o: { status: string; paymentStatus: string; paymentmethod: string }): boolean {
@@ -1076,6 +1113,14 @@ export async function buildCheckoutQuote(
   return { quote, plans };
 }
 
+ /** Order-history slice used by risk scoring (fetched once per placement). */
+ interface OrderHistorySlice {
+  status: OrderStatus;
+  paymentmethod: PaymentMethod;
+  createdAt: Date;
+  vendorOrders: { cancelledByType: string | null }[];
+ }
+
 export class OrderService {
   /**
    * Place an order from the user's cart selected items.
@@ -1085,41 +1130,94 @@ export class OrderService {
    * created in PENDING status; the actual Event 0a voucher fires once the
    * payment gateway webhook confirms capture (out of scope for this file).
    *  * COD: risk-scored at placement — low risk orders auto-CONFIRMED,
-   * high risk stays PENDING for admin/IVR review. For SSLCOMMERZ/other
+   * high risk stays PENDING for admin review (no automated IVR/SMS
+   * verification exists; see placeOrder). For SSLCOMMERZ/other
    * online methods: a Payment row is created in PENDING status; the
    * actual auto-confirm fires from the payment webhook (see
    * admin.order.service.ts -> confirmOrderBySystem).
    */
- /** Risk engine: higher = riskier. Tune thresholds as needed. */
- private static calculateRiskScore(
+ /** COD orders at/above this score are held for admin review instead of
+  *  auto-confirming — the same gate vendor.order.service.ts
+  *  COD_REVIEW_RISK_THRESHOLD enforces on the vendor side. */
+ private static readonly COD_REVIEW_THRESHOLD = 60;
+
+ /** Risk bands — documented thresholds on the 0..~135 score range. */
+ static riskBandForScore(score: number): "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" {
+  if (score >= 90) return "CRITICAL";
+  if (score >= OrderService.COD_REVIEW_THRESHOLD) return "HIGH";
+  if (score >= 30) return "MEDIUM";
+  return "LOW";
+ }
+
+ /**
+  * Explainable risk assessment. Every signal that contributes points is
+  * recorded so admins can see WHY an order was flagged. Missing history or
+  * a failed provider lookup contributes nothing — absence of evidence is
+  * never treated as evidence of fraud.
+  */
+ static assessOrderRisk(
   user: { isVerified: boolean; createdAt: Date },
   amount: Decimal,
-  _address: any,
-  fraudResult?: NormalizedFraudCheckResult | null, // NEW
-): number {
+  fraudResult: NormalizedFraudCheckResult | null,
+  history: OrderHistorySlice[],
+ ): {
+  score: number;
+  band: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+  signals: { code: string; points: number; detail: string }[];
+  version: number;
+  assessedAt: string;
+ } {
+  const signals: { code: string; points: number; detail: string }[] = [];
   let score = 0;
+  const add = (code: string, points: number, detail: string) => {
+   score += points;
+   signals.push({ code, points, detail });
+  };
+
   const accountAgeDays = (Date.now() - new Date(user.createdAt).getTime()) / 86400000;
-  if (accountAgeDays < 7) score += 25;
-  if (!user.isVerified) score += 20;
-  if (amount.greaterThan(5000)) score += 10;
-  if (amount.greaterThan(10000)) score += 20;
+  if (accountAgeDays < 7) add("NEW_ACCOUNT", 25, `Account created ${Math.floor(accountAgeDays)} day(s) ago`);
+  if (!user.isVerified) add("UNVERIFIED_ACCOUNT", 20, "Account phone/email not verified");
+  if (amount.greaterThan(5000)) add("HIGH_VALUE_ORDER", 10, `Order amount ৳${amount.toFixed(0)} exceeds ৳5,000`);
+  if (amount.greaterThan(10000)) add("VERY_HIGH_VALUE_ORDER", 20, `Order amount ৳${amount.toFixed(0)} exceeds ৳10,000`);
 
-  // NEW: courier fraud-check signal (only if a provider actually answered)
+  // Courier fraud-check signal (only if a provider actually answered)
   if (fraudResult) {
-    if (fraudResult.riskLevel === "very_high") score += 40;
-    else if (fraudResult.riskLevel === "high") score += 25;
-    else if (fraudResult.riskLevel === "medium") score += 10;
-    else if (fraudResult.riskLevel === "low" && fraudResult.totalParcels >= 3) score -= 10;
+   if (fraudResult.riskLevel === "very_high") add("FRAUD_PROVIDER_VERY_HIGH", 40, `Fraud checker rated this phone "very high" risk`);
+   else if (fraudResult.riskLevel === "high") add("FRAUD_PROVIDER_HIGH", 25, `Fraud checker rated this phone "high" risk`);
+   else if (fraudResult.riskLevel === "medium") add("FRAUD_PROVIDER_MEDIUM", 10, `Fraud checker rated this phone "medium" risk`);
+   else if (fraudResult.riskLevel === "low" && fraudResult.totalParcels >= 3) add("FRAUD_PROVIDER_LOW_VOLUME", -10, "Phone has 3+ delivered parcels and low risk rating");
   }
-  return score;
-}
 
-  /** Placeholder: wire to your SMS/IVR provider (Twilio, SSL, mNotify, etc.) */
-  private static async queueCodVerification(orderId: string, phone: string) {
-    console.log(`[COD-VERIFY] Queued IVR/SMS for order ${orderId} → ${phone}`);
-    // await smsQueue.add({ orderId, phone, type: "COD_VERIFICATION" });
-  }
- 
+  // Order history: repeat COD in the last 7 days and customer-caused
+  // cancellations / failed deliveries. Cancellations initiated by the
+  // vendor or admin (merchant-caused) do not count against the customer.
+  const weekAgo = Date.now() - 7 * 86400000;
+  const recentCod = history.filter(
+   (o) => o.paymentmethod === PaymentMethod.COD && new Date(o.createdAt).getTime() >= weekAgo,
+  ).length;
+  if (recentCod >= 5) add("REPEAT_COD_7D", 20, `${recentCod} COD orders in the last 7 days`);
+  else if (recentCod >= 3) add("REPEAT_COD_7D", 10, `${recentCod} COD orders in the last 7 days`);
+
+  const BAD_STATUSES: OrderStatus[] = [OrderStatus.CANCELLED, OrderStatus.RETURNED, OrderStatus.FAILED_TO_DELIVER];
+  const problemOrders = history.filter((o) => {
+   if (!BAD_STATUSES.includes(o.status)) return false;
+   if (o.status !== OrderStatus.CANCELLED) return true;
+   // Cancelled: count only when at least one leg wasn't cancelled by the
+   // merchant side (VENDOR/ADMIN). CUSTOMER/SYSTEM/null count as customer risk.
+   return o.vendorOrders.some((vo) => vo.cancelledByType !== "VENDOR" && vo.cancelledByType !== "ADMIN");
+  }).length;
+  if (problemOrders >= 4) add("REPEAT_PROBLEM_ORDERS", 25, `${problemOrders} previous cancelled/returned/failed orders`);
+  else if (problemOrders >= 2) add("REPEAT_PROBLEM_ORDERS", 15, `${problemOrders} previous cancelled/returned/failed orders`);
+
+  return {
+   score,
+   band: OrderService.riskBandForScore(score),
+   signals,
+   version: 1,
+   assessedAt: new Date().toISOString(),
+  };
+ }
+
   async placeOrder(
     userId: string,
     userAddressId: string,
@@ -1131,6 +1229,9 @@ export class OrderService {
     if (typeof review.quoteHash !== "string" || review.quoteHash.length === 0) {
       throw new QuoteRequiredError();
     }
+    // Reject payment methods that can never be settled BEFORE any read or
+    // stock reservation (manual wallet/bank methods have no verification path).
+    await assertCheckoutPaymentMethod(paymentMethod);
     // Cart, address and user are independent reads — fetch them together.
     // The fraud lookup only needs the address phone, so it starts as soon as
     // the address resolves and its HTTP call overlaps the remaining reads.
@@ -1141,7 +1242,19 @@ export class OrderService {
     const fraudPromise = addressPromise.then((a) =>
       a ? fraudCheckerService.checkPhone(a.phone).catch(() => null) : null,
     );
-    const [cart, address, user] = await Promise.all([
+    // Order history for risk signals — independent of the cart/address reads.
+    const orderHistoryPromise = prisma.order.findMany({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+      take: 100,
+      select: {
+        status: true,
+        paymentmethod: true,
+        createdAt: true,
+        vendorOrders: { select: { cancelledByType: true } },
+      },
+    });
+    const [cart, address, user, orderHistory] = await Promise.all([
       prisma.carts.findFirst({
         where: { userId },
         include: {
@@ -1158,6 +1271,7 @@ export class OrderService {
         where: { id: userId },
         select: { isVerified: true, createdAt: true },
       }),
+      orderHistoryPromise,
     ]);
 
     if (!cart) throw new Error("Cart not found");
@@ -1197,9 +1311,9 @@ export class OrderService {
 
     // NEW: fraud-checker phone lookup (never blocks placeOrder if it fails/unavailable)
     const fraudResult = await fraudPromise;
-
-const riskScore = OrderService.calculateRiskScore(user, riskSubtotal, address, fraudResult);
-const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
+    const riskAssessment = OrderService.assessOrderRisk(user, riskSubtotal, fraudResult, orderHistory);
+    const riskScore = riskAssessment.score;
+    const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < OrderService.COD_REVIEW_THRESHOLD;
     // ======================================================================
 
     const order = await runStockMutation(prisma, async (tx) => {
@@ -1312,6 +1426,11 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
       const promisedDispatchAtFor = (vendorId: string) =>
         promisedDispatchAt(orderCreatedAt, handlingDaysByVendor.get(vendorId) ?? 2);
 
+      // P1-1: legs created CONFIRMED (auto-confirmed COD) are actionable for
+      // acceptance immediately — stamp one shared deadline for the whole
+      // order and append the PENDING acceptance events in this same tx.
+      const acceptanceDeadline = autoConfirmCod ? await resolveAcceptanceDeadline(tx) : null;
+
       const newOrder = await tx.order.create({
         data: {
           userId,
@@ -1334,7 +1453,7 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
           discountAmount: money(quote.voucherDiscount),
           confirmedAt: autoConfirmCod ? new Date() : null,
           riskScore: new Decimal(riskScore),
-          codVerificationStatus: autoConfirmCod ? "PENDING" : null,
+          riskAssessment: riskAssessment as any,
 
           address: {
             create: {
@@ -1360,6 +1479,7 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
               subtotal: money(qv.subtotal),
               shippingCost: money(qv.shippingCost),
               promisedDispatchAt: promisedDispatchAtFor(qv.vendorId),
+              acceptanceDeadlineAt: autoConfirmCod ? acceptanceDeadline : null,
               statusEvents: {
                 create: {
                   fromStatus: null,
@@ -1405,6 +1525,24 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
       // Remember the environment this order was quoted and placed under, in the
       // same transaction. No-op until the additive `environment` column exists.
       await setOrderEnvironment(tx, newOrder.id, quote.environment);
+
+      // P1-1: acceptance PENDING events for legs born CONFIRMED — same tx as
+      // the order create so a crash can never leave an actionable leg without
+      // its event. PENDING legs get theirs when they become CONFIRMED.
+      if (acceptanceDeadline) {
+        const confirmedLegs = newOrder.vendorOrders.filter((vo: any) => vo.status === "CONFIRMED");
+        if (confirmedLegs.length) {
+          await tx.vendorOrderAcceptanceEvent.createMany({
+            data: confirmedLegs.map((vo: any) => ({
+              vendorOrderId: vo.id,
+              event: "PENDING",
+              actorType: "CUSTOMER",
+              actorId: userId,
+              deadlineAt: acceptanceDeadline,
+            })),
+          });
+        }
+      }
 
       // Campaign committedStock: every campaign-priced line consumes `quantity`
       // units of its registration's committed stock. The conditional UPDATE is
@@ -1474,7 +1612,7 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
           action: autoConfirmCod ? "COD_ORDER_AUTO_CONFIRMED" : "ORDER_PLACED_PENDING",
           entity: "Order",
           entityId: newOrder.id,
-          newData: { riskScore, autoConfirmCod, paymentMethod },
+          newData: { riskScore, riskBand: riskAssessment.band, autoConfirmCod, paymentMethod },
         },
       });
 
@@ -1514,11 +1652,12 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
             },
           }),
         ),
-        // Fire-and-forget: IVR/SMS verification (non-blocking).
-        // If customer responds "NO" or times out, a separate cron job
-        // reads codVerificationStatus and auto-cancels via
-        // AdminOrderService.cancelOrder().
-        OrderService.queueCodVerification(order.id, address.phone),
+        // COD verification is MANUAL by design: no SMS/IVR provider is
+        // integrated, so nothing auto-verifies or auto-cancels. High-risk COD
+        // orders (score >= 60) never reach this branch — they stay PENDING for
+        // the admin review queue, and vendors cannot confirm them
+        // (CodReviewRequiredError). Low-risk COD orders rely on the vendor's
+        // confirm-cod step (confirmedByName) plus admin monitoring.
       ]);
     }
     // ====================================
@@ -1817,7 +1956,7 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
     // PHASE 2 BATCH 1C-2: pre-payment, paid-pre-delivery and COD pre-dispatch
     // cancels are allowed — voucher rules differ (pre-payment/COD -> none; paid
     // pre-delivery -> reverse Event 0a). Post-dispatch -> refund flow only.
-    if ([OrderStatus.SHIPPED, OrderStatus.DELIVERED, OrderStatus.RETURNED, OrderStatus.REFUNDED].includes(order.status)) {
+    if (([OrderStatus.SHIPPED, OrderStatus.DELIVERED, OrderStatus.RETURNED, OrderStatus.REFUNDED] as OrderStatus[]).includes(order.status)) {
       throw new Error(
         `Order cannot be cancelled by user after dispatch (status ${order.status}) - use the returns/refund flow.`,
       );
@@ -1849,7 +1988,7 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
       if (current.status === OrderStatus.CANCELLED) {
         return { order: await tx.order.findFirst({ where: { id: orderId }, select: orderDetailSelect }), cancelledNow: false };
       }
-      if ([OrderStatus.SHIPPED, OrderStatus.DELIVERED, OrderStatus.RETURNED, OrderStatus.REFUNDED].includes(current.status)) {
+      if (([OrderStatus.SHIPPED, OrderStatus.DELIVERED, OrderStatus.RETURNED, OrderStatus.REFUNDED] as OrderStatus[]).includes(current.status)) {
         throw new Error(
           `Order cannot be cancelled by user after dispatch (status ${current.status}) - use the returns/refund flow.`,
         );
@@ -1895,6 +2034,8 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
           cancelledAt: new Date(),
           cancelledByType: "CUSTOMER",
           cancelReason: reason,
+          // P1-1: cancelled legs are out of the acceptance workflow.
+          acceptanceStatus: "NOT_APPLICABLE",
         },
       });
 
@@ -1909,6 +2050,15 @@ const autoConfirmCod = paymentMethod === PaymentMethod.COD && riskScore < 60;
             toStatus: OrderStatus.CANCELLED,
             actorType: "CUSTOMER",
             actorId: userId,
+          })),
+        });
+        await tx.vendorOrderAcceptanceEvent.createMany({
+          data: subOrdersToCancel.map((vo) => ({
+            vendorOrderId: vo.id,
+            event: "CANCELLED",
+            actorType: "CUSTOMER",
+            actorId: userId,
+            reason,
           })),
         });
       }

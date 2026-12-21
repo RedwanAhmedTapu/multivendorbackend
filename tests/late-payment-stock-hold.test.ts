@@ -87,16 +87,17 @@ function install(w: World) {
     return release;
   };
 
-  set(axios, "get", async (url: string, cfg: Row) => {
+  // S-2/H-3: validation is a POST — val_id arrives in the URL-encoded body.
+  set(axios, "post", async (url: string, body?: any) => {
     assert.match(url, /validationserverAPI\.php$/);
-    const id = String(cfg?.params?.val_id);
+    const id = String(Object.fromEntries(new URLSearchParams(String(body))).val_id);
     const v = w.gateway[id];
     if (!v) return { data: { status: "INVALID_TRANSACTION" } };
     const status = w.validated.has(id) ? "VALIDATED" : v.status;
     w.validated.add(id);
     return { data: { ...v, status } };
   });
-  set(axios, "post", async () => assert.fail("no gateway POST"));
+  set(axios, "get", async () => assert.fail("no gateway GET — credentials must not ride the URL"));
   set(courierService, "selectBestCourier", async () => assert.fail("courier booking must not run"));
 
   for (const db of [paymentServiceDb, paymentGatewayDb, sharedDb, orderServiceDb] as any[]) {
@@ -118,6 +119,8 @@ function install(w: World) {
       w.vendorOrders.filter((v) => matches(v, where)).map((v) => ({ id: v.id })),
     );
     set(db.vendorOrderStatusEvent, "createMany", async ({ data }: Row) => ({ count: data.length }));
+    set(db.vendorOrderAcceptanceEvent, "createMany", async ({ data }: Row) => ({ count: data.length }));
+    set(db.vendorOrderAcceptanceEvent, "create", async ({ data }: Row) => data);
     set(db.vendorOrder, "findUnique", async ({ where }: Row) => {
       const v = w.vendorOrders.find((x) => x.id === where.id);
       return v ? { ...v, order: { ...w.order, address: { location: {} }, user: {} }, courierOrders: [] } : null;

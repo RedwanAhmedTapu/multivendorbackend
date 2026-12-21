@@ -4,7 +4,7 @@
 };
 import 'dotenv/config';
 import { initRedis } from "./config/redis.ts";
-import { startJobRunner } from "./jobs/job-runner.ts";
+import { startJobRunner, createJobRunner, resolveJobActivation, type LockRedis } from "./jobs/job-runner.ts";
 import express from "express";
 import cors from "cors";
 import path from "path";
@@ -77,6 +77,7 @@ import adminOrderRoutes from "./routes/admin.order.routes.ts";
 import adminDashboardRoutes from "./routes/admin.dashboard.routes.ts";
 import commissionRoutes from "./routes/commission.routes.ts";
 import notificationRoutes from "./routes/notification.routes.ts";
+import aitRoutes from "./routes/ait.routes.ts";
 import fraudProviderAdminRoutes from "./modules/fraud-checker-module/admin/fraud-provider.admin.routes.ts";
 import supplierRoutes      from './routes/supplier.routes.ts';
 import purchaseOrderRoutes from './routes/purchase-order.routes.ts';
@@ -118,6 +119,7 @@ import { agentAuthRouter, agentPortalRouter, adminAgentRouter } from "./modules/
 import { agentFrontendOrigin, reportAgentAuthConfig } from "./modules/agent/agent.config.ts";
 import { agentAwareCorsOptions } from "./modules/agent/agent-cors.ts";
 import { agentCommissionJobs } from "./modules/agent/agent.jobs.ts";
+import { vendorOrderAcceptanceJobs } from "./modules/vendor-order-acceptance/jobs.ts";
 // import { seedChartOfAccounts } from './seed-chart-of-accounts.ts';
 
 // Fix __dirname in ES Module
@@ -216,6 +218,8 @@ app.use("/api/admin/vendor-performance", adminVendorPerformanceRouter);
 app.use("/api/admin/dashboard", adminDashboardRoutes);
 // Admin Commission module (global/category/vendor/badge rates + history).
 app.use("/api/admin/commission", commissionRoutes);
+// AIT (Advance Income Tax) settings — admin-only read/write.
+app.use("/api/admin/ait", aitRoutes);
 // Session-scoped notification inbox (read state + readAt).
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/admin-fraud-providers", fraudProviderAdminRoutes);
@@ -307,6 +311,7 @@ await startJobRunner((runner) => {
   for (const job of agentCommissionJobs()) runner.register(job);
   for (const job of vendorPerformanceJobs()) runner.register(job);
   for (const job of commissionJobs()) runner.register(job);
+  for (const job of vendorOrderAcceptanceJobs()) runner.register(job);
   // Image lifecycle: retry R2 deletions that were not confirmed on first try.
   for (const job of storageCleanupJobs()) runner.register(job);
   // Courier Hub: scheduled location sync is retired — sync is admin-initiated
@@ -314,6 +319,21 @@ await startJobRunner((runner) => {
   for (const job of courierSyncJobs()) runner.register(job);
   for (const job of adsJobs()) runner.register(job);
 });
+
+// P1-1: dedicated gate — the vendor-order acceptance timeout can run on its
+// own via VENDOR_ACCEPTANCE_JOBS_ENABLED=1 without activating the other job
+// families (payout, commission, retention, storage, subscriptions, ads).
+// Only runs when the main JOBS_ENABLED runner is off; when both flags are
+// set resolveJobActivation returns "all" and the job is already registered
+// above — no duplicate registration. Same runner: Redis lock, TTL renewal,
+// bounded batch and abort signal all come from createJobRunner.
+if (resolveJobActivation() === "acceptance-only") {
+  const { default: redisClient } = await import("./config/redis.ts");
+  const acceptanceRunner = createJobRunner({ redis: redisClient as unknown as LockRedis });
+  for (const job of vendorOrderAcceptanceJobs()) acceptanceRunner.register(job);
+  acceptanceRunner.start();
+  console.log("[jobs] vendor-order acceptance runner enabled (VENDOR_ACCEPTANCE_JOBS_ENABLED=1)");
+}
 // Seed default ad placements once at boot (idempotent; never overwrites admin
 // edits). Independent of JOBS_ENABLED so serving works without the runner.
 ensureDefaultAdConfig().catch(() => {});

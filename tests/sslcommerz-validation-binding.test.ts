@@ -106,9 +106,10 @@ function install(w: World) {
 
   // SSLCommerz validation API (the only network call validatePayment makes). Like the real API,
   // a val_id answers VALID the first time and VALIDATED afterwards.
-  set(axios, "get", async (url: string, cfg: Row) => {
+  // S-2/H-3: the call is a POST — val_id travels in the URL-encoded body.
+  set(axios, "post", async (url: string, body?: any) => {
     assert.match(url, /\/validator\/api\/validationserverAPI\.php$/, "only the validation API may be called");
-    const valId = String(cfg?.params?.val_id);
+    const valId = String(Object.fromEntries(new URLSearchParams(String(body))).val_id);
     w.gatewayCalls.push(valId);
     const v = w.gateway[valId];
     if (!v) return { data: { status: "INVALID_TRANSACTION" } };
@@ -116,7 +117,7 @@ function install(w: World) {
     w.validatedOnce.add(valId);
     return { data: { ...v, status } };
   });
-  set(axios, "post", async () => assert.fail("no POST to any gateway"));
+  set(axios, "get", async () => assert.fail("no GET to any gateway — credentials must not ride the URL"));
 
   set(paymentGatewayDb.sSLCommerzTransaction, "findUnique", async ({ where }: Row) => (w.txns[where.tranId] ? { tranId: where.tranId } : null));
   const db = paymentServiceDb as any;

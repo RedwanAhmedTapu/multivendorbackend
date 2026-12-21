@@ -895,6 +895,87 @@ router.get(
 // ADMIN DASHBOARD ROUTES
 // ============================================
 
+// K4 Phase 2b — CommissionRecord reversal reconciliation.
+// For every POSTED platform RETURN voucher: compares the voucher's
+// commissionBase (per-item breakdown persisted in lineItemDetails) against
+// the total CommissionRecord reversal amount written for that voucher.
+// difference = unreconciled commission (snapshot-mismatch exceptions,
+// legacy orders without recognized records, or rounding leftovers).
+router.get(
+  '/admin/commissions/reconciliation',
+  authenticateUser,
+  accountingGate,
+  ...adminOnly,
+  async (req: any, res: any) => {
+    try {
+      const vouchers = await prisma.voucher.findMany({
+        where: { eventTrigger: 'RETURNED', entityType: 'ADMIN', status: 'POSTED' },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
+        select: { id: true, orderId: true, vendorId: true, createdAt: true, lineItemDetails: true },
+      });
+      const voucherIds = vouchers.map((v) => v.id);
+      const reversals = voucherIds.length
+        ? await prisma.commissionRecord.findMany({
+            where: { voucherId: { in: voucherIds }, status: 'REVERSED' },
+            select: { voucherId: true, commissionAmount: true, orderItemId: true },
+          })
+        : [];
+      const byVoucher = new Map<string, { total: Decimal; items: Set<string> }>();
+      for (const r of reversals) {
+        if (!r.voucherId) continue;
+        const cur = byVoucher.get(r.voucherId) ?? { total: new Decimal(0), items: new Set<string>() };
+        cur.total = cur.total.plus(new Decimal(r.commissionAmount?.toString?.() ?? r.commissionAmount ?? 0).abs());
+        if (r.orderItemId) cur.items.add(r.orderItemId);
+        byVoucher.set(r.voucherId, cur);
+      }
+      const rows = vouchers.map((v) => {
+        const perItem = (v.lineItemDetails as any)?.commissionReversal;
+        const hasSnapshot = Array.isArray(perItem) && perItem.length > 0;
+        const voucherBase = hasSnapshot
+          ? perItem.reduce((t: Decimal, p: any) => t.plus(new Decimal(p.commission ?? 0)), new Decimal(0)).toDecimalPlaces(2)
+          : null;
+        const rev = byVoucher.get(v.id);
+        const reversedTotal = rev?.total ?? new Decimal(0);
+        const difference = voucherBase === null ? null : voucherBase.minus(reversedTotal);
+        const reconciliationStatus = !hasSnapshot
+          ? 'NO_SNAPSHOT'
+          : !rev || reversedTotal.isZero()
+            ? 'UNWRITTEN'
+            : difference!.abs().lessThan(new Decimal('0.005'))
+              ? 'RECONCILED'
+              : 'EXCEPTION';
+        return {
+          voucherId: v.id,
+          orderId: v.orderId,
+          vendorId: v.vendorId,
+          voucherDate: v.createdAt,
+          voucherCommissionBase: voucherBase?.toString() ?? null,
+          commissionRecordReversalTotal: reversedTotal.toString(),
+          difference: difference?.toString() ?? null,
+          reconciliationStatus,
+          reversedOrderItemIds: rev ? [...rev.items] : [],
+        };
+      });
+      res.json({
+        success: true,
+        data: {
+          vouchers: rows,
+          summary: {
+            total: rows.length,
+            reconciled: rows.filter((r) => r.reconciliationStatus === 'RECONCILED').length,
+            exception: rows.filter((r) => r.reconciliationStatus === 'EXCEPTION').length,
+            unwritten: rows.filter((r) => r.reconciliationStatus === 'UNWRITTEN').length,
+            noSnapshot: rows.filter((r) => r.reconciliationStatus === 'NO_SNAPSHOT').length,
+          },
+        },
+      });
+    } catch (error: any) {
+      res.status(400).json({ success: false, message: error.message });
+    }
+  }
+);
+
 router.get(
   '/admin/dashboard',
   authenticateUser,

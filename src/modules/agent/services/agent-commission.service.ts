@@ -84,14 +84,49 @@ export function effectiveCommissionStatus(row: { status: string; availableAt: Da
  * 4-decimal string, plus how it was obtained (for the snapshot).
  */
 export async function platformCommissionForLine(
-  line: { orderItemId: string; vendorId: string; categoryId: string | null; unitPrice: Decimal.Value; lineQuantity: number; quantity: number },
+  line: { orderItemId: string; vendorId: string; categoryId: string | null; unitPrice: Decimal.Value; lineQuantity: number; quantity: number; deliveryId?: string },
   deps: CommissionDeps,
   db: any = agentDb.prisma,
 ): Promise<{ amount: string; detail: Record<string, unknown> }> {
-  const records = await db.commissionRecord.findMany({
-    where: { orderItemId: line.orderItemId, status: { not: "REVERSED" } },
-    select: { id: true, quantity: true, commissionAmount: true, commissionRate: true },
-  });
+  // K4 (2026-12-20): one OrderItem can split across consignments, each with
+  // its own POSTED delivery voucher + CommissionRecord sharing orderItemId.
+  // When deliveryId is known, resolve THIS consignment's platform voucher
+  // (key `DELIVERED:{deliveryId}:…:PLATFORM`) and match records by
+  // orderItemId + voucherId. No voucher/record match = confirmed legacy →
+  // resolver fallback below (never guess another consignment's record).
+  const canScope = Boolean(line.deliveryId) && typeof db.voucher?.findMany === "function";
+  let scopedVoucherId: string | null = null;
+  if (canScope) {
+    const vouchers = await db.voucher.findMany({
+      where: {
+        eventTrigger: "DELIVERED",
+        status: "POSTED",
+        entityType: "ADMIN",
+        idempotencyKey: { startsWith: `DELIVERED:${line.deliveryId}:`, endsWith: ":PLATFORM" },
+      },
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    });
+    for (const v of vouchers) {
+      const hit = await db.commissionRecord.findFirst({
+        where: { orderItemId: line.orderItemId, voucherId: v.id, status: { not: "REVERSED" } },
+        select: { id: true },
+      });
+      if (hit) { scopedVoucherId = v.id; break; }
+    }
+  }
+
+  const records = canScope
+    ? scopedVoucherId
+      ? await db.commissionRecord.findMany({
+          where: { orderItemId: line.orderItemId, voucherId: scopedVoucherId, status: { not: "REVERSED" } },
+          select: { id: true, quantity: true, commissionAmount: true, commissionRate: true },
+        })
+      : []
+    : await db.commissionRecord.findMany({
+        where: { orderItemId: line.orderItemId, status: { not: "REVERSED" } },
+        select: { id: true, quantity: true, commissionAmount: true, commissionRate: true },
+      });
   const record = records.find((r: any) => r.quantity > 0);
   if (record) {
     const amount = new Decimal(record.commissionAmount.toString()).times(line.quantity).dividedBy(record.quantity);
@@ -217,7 +252,7 @@ export async function accrueAgentCommissionForDelivery(
     }
 
     const platform = await platformCommissionForLine(
-      { orderItemId: item.id, vendorId: vo.vendorId, categoryId, unitPrice: item.price.toString(), lineQuantity: item.quantity, quantity },
+      { orderItemId: item.id, vendorId: vo.vendorId, categoryId, unitPrice: item.price.toString(), lineQuantity: item.quantity, quantity, deliveryId: params.deliveryId },
       deps,
       db,
     );

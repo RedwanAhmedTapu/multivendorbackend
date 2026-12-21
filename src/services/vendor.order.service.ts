@@ -6,6 +6,7 @@ import courierService, { BOOKING_PENDING } from "./courier.service.ts";
 import { getActiveEnvironment } from "../modules/courier/active-environment.ts";
 import { setCourierOrderEnvironment } from "./order-environment.ts";
 import { lockOrderForReservation, orderReservationIntact } from "./order-reservation.ts";
+import { resolveAcceptanceDeadline } from "../modules/vendor-order-acceptance/deadline.ts";
 
 import {
   money,
@@ -32,7 +33,7 @@ import {
 // scalar column pointing at the "active"/most-recent shipment.
 // ------------------------------------------------------------------
 
-function pickActiveCourierOrder<T extends { id: string }>(
+function pickActiveCourierOrder<T extends { id?: string }>(
   courierOrders: T[],
   courierOrderId: string | null | undefined,
 ) {
@@ -76,7 +77,9 @@ export type VendorActionNote =
   | "STOCK_RELEASED"
   | "AWAITING_PAYMENT"
   | "PAID_AWAITING_CONFIRMATION"
-  | "BOOKING_NEEDS_ATTENTION";
+  | "BOOKING_NEEDS_ATTENTION"
+  | "ACCEPTANCE_REJECTED"
+  | "ACCEPTANCE_EXPIRED";
 
 /**
  * What the store may do with this vendor order right now — derived from the
@@ -89,12 +92,23 @@ export function vendorOrderActions(
     order?: { paymentmethod?: string; riskScore?: unknown } | null;
     courierOrders?: { status: string; courierTrackingId?: string | null; courierStatus?: string | null; returnedAt?: Date | string | null; vendorConfirmedReturnAt?: Date | string | null; id?: string }[];
     courierOrderId?: string | null;
+    cancelRequestStatus?: string | null;
+    acceptanceStatus?: string | null;
   },
   facts: { reservationIntact: boolean; paid: boolean },
 ) {
   const isCod = vo.order?.paymentmethod === "COD";
   const notes: VendorActionNote[] = [];
-  const nextStatus = vo.status === "CONFIRMED" ? "PROCESSING" : vo.status === "PROCESSING" ? "PACKAGING" : null;
+  // P1-1: CONFIRMED→PROCESSING is the acceptance decision — only while
+  // acceptanceStatus='PENDING'. REJECTED/EXPIRED legs must be reinstated by
+  // an admin first, so the pipeline button stays hidden for them.
+  const acceptanceBlocksAdvance =
+    vo.status === "CONFIRMED" && !!vo.acceptanceStatus && vo.acceptanceStatus !== "PENDING";
+  const nextStatus =
+    vo.status === "CONFIRMED"
+      ? acceptanceBlocksAdvance ? null : "PROCESSING"
+      : vo.status === "PROCESSING" ? "PACKAGING" : null;
+  if (acceptanceBlocksAdvance) notes.push(vo.acceptanceStatus === "REJECTED" ? "ACCEPTANCE_REJECTED" : "ACCEPTANCE_EXPIRED");
 
   let canConfirmCod = false;
   if (vo.status === "PENDING") {
@@ -119,10 +133,22 @@ export function vendorOrderActions(
     else canMarkForDelivery = true;
   }
 
-  const active = courierOrders.length ? pickActiveCourierOrder(courierOrders as any, vo.courierOrderId ?? null) : null;
+  const active = courierOrders.length ? pickActiveCourierOrder(courierOrders, vo.courierOrderId ?? null) : null;
   const canConfirmReturn = !!active?.returnedAt && !active?.vendorConfirmedReturnAt;
 
-  return { nextStatus, canConfirmCod, canMarkForDelivery, canConfirmReturn, notes };
+  // Cancellation is request-and-review: the vendor asks, an admin decides.
+  // Eligible during the preparation pipeline with no live courier booking and
+  // no undecided request already on file.
+  const cancelEligible =
+    ["PENDING", "CONFIRMED", "PROCESSING"].includes(vo.status) &&
+    vo.cancelRequestStatus !== "PENDING" &&
+    vo.cancelRequestStatus !== "APPROVED" &&
+    !courierOrders.some((co) => {
+      const st = deriveBookingState(co as any);
+      return st === "IN_FLIGHT" || st === "NEEDS_RECONCILIATION" || (!!co.courierTrackingId && co.status !== "CANCELLED");
+    });
+
+  return { nextStatus, canConfirmCod, canMarkForDelivery, canConfirmReturn, canRequestCancel: cancelEligible, notes };
 }
 
 export class CodReviewRequiredError extends Error {
@@ -187,7 +213,8 @@ const vendorOrderListInclude = {
           zone: true,
         },
       },
-      user: { select: { id: true, name: true, email: true, phone: true } },
+      // Email intentionally excluded — vendors get name/phone only.
+      user: { select: { id: true, name: true, phone: true } },
     },
   },
   items: {
@@ -234,7 +261,8 @@ const vendorOrderDetailInclude = {
   order: {
     include: {
       address: { include: { location: true } },
-      user: { select: { id: true, name: true, email: true, phone: true } },
+      // Email intentionally excluded — vendors get name/phone only.
+      user: { select: { id: true, name: true, phone: true } },
       payments: {
         orderBy: { createdAt: "desc" as const },
         take: 1,
@@ -366,6 +394,8 @@ export const VendorOrderService = {
     if (filters.status) where.status = filters.status;
     if (filters.fulfillmentStatus)
       where.fulfillmentStatus = filters.fulfillmentStatus;
+    // P1-1: optional acceptance-state filter (PENDING|ACCEPTED|REJECTED|EXPIRED|NOT_APPLICABLE).
+    if (filters.acceptanceStatus) where.acceptanceStatus = filters.acceptanceStatus;
     if (filters.fromDate || filters.toDate) {
       where.createdAt = {};
       if (filters.fromDate) where.createdAt.gte = new Date(filters.fromDate);
@@ -603,14 +633,25 @@ export const VendorOrderService = {
     // fraud rejection that committed in between is never overwritten (it has
     // already released the stock and may have created a refund).
     const updated = await prisma.$transaction(async (tx) => {
+      // P1-1: CONFIRMED->PROCESSING is the vendor's acceptance decision — it
+      // is only allowed while acceptanceStatus='PENDING' (a REJECTED/EXPIRED
+      // leg must be reinstated by an admin before it can advance; there is
+      // no vendor-acceptable path around that). The guard is part of the
+      // update itself so a concurrent accept/reject/expire cannot race it.
+      const requiresAcceptance = vendorOrder.status === "CONFIRMED" && newStatus === "PROCESSING";
       const moved = await tx.vendorOrder.updateMany({
-        where: { id: vendorOrderId, vendorId, status: vendorOrder.status },
+        where: {
+          id: vendorOrderId,
+          vendorId,
+          status: vendorOrder.status,
+          ...(requiresAcceptance ? { acceptanceStatus: "PENDING" } : {}),
+        },
         data: {
           status: newStatus,
-          // First CONFIRMED -> PROCESSING stamps acceptance; never overwritten.
           ...(newStatus === "PROCESSING" && !vendorOrder.acceptedAt
             ? { acceptedAt: new Date() }
             : {}),
+          ...(requiresAcceptance ? { acceptanceStatus: "ACCEPTED" } : {}),
         },
       });
       if (moved.count !== 1) throw new VendorOrderStatusConflictError();
@@ -623,6 +664,16 @@ export const VendorOrderService = {
           actorId: vendorId,
         },
       });
+      if (requiresAcceptance) {
+        await tx.vendorOrderAcceptanceEvent.create({
+          data: {
+            vendorOrderId,
+            event: "ACCEPTED",
+            actorType: "VENDOR",
+            actorId: vendorId,
+          },
+        });
+      }
       await recalculateMasterOrderStatus(tx, vendorOrder.orderId);
       return tx.vendorOrder.findUniqueOrThrow({
         where: { id: vendorOrderId },
@@ -1569,9 +1620,12 @@ export const VendorOrderService = {
       // Phase 4 (M-a): guarded on PENDING — a fraud rejection or customer
       // cancellation (both move every vendor order to CANCELLED in the same
       // transaction) that committed after the read above is never undone.
+      // P1-1: becoming CONFIRMED makes the leg acceptance-actionable — one
+      // deadline resolved for this call, stamped with the PENDING event.
+      const acceptanceDeadline = await resolveAcceptanceDeadline(tx);
       const moved = await tx.vendorOrder.updateMany({
         where: { id: vendorOrderId, vendorId, status: "PENDING" },
-        data: { status: "CONFIRMED" },
+        data: { status: "CONFIRMED", acceptanceDeadlineAt: acceptanceDeadline },
       });
       if (moved.count !== 1) throw new VendorOrderStatusConflictError();
       await tx.vendorOrderStatusEvent.create({
@@ -1581,6 +1635,15 @@ export const VendorOrderService = {
           toStatus: "CONFIRMED",
           actorType: "VENDOR",
           actorId: vendorId,
+        },
+      });
+      await tx.vendorOrderAcceptanceEvent.create({
+        data: {
+          vendorOrderId,
+          event: "PENDING",
+          actorType: "VENDOR",
+          actorId: vendorId,
+          deadlineAt: acceptanceDeadline,
         },
       });
       await recalculateMasterOrderStatus(tx, vendorOrder.orderId);
@@ -1881,5 +1944,158 @@ export const VendorOrderService = {
     // Return all shipments — UI should render "Shipment 1/2" style if
     // this order was split across warehouses.
     return { ...vendorOrder, courierOrders: activeCourierOrders };
+  },
+
+  /**
+   * Vendor-initiated cancellation REQUEST (out of stock, can't fulfil, …).
+   * Nothing is cancelled here — an admin approves or rejects it through the
+   * admin order routes, which run the guarded per-vendor-order cancellation
+   * (stock release + master-order recalc). Only this vendor's leg is ever
+   * affected; sibling vendors' items are untouched.
+   *
+   * Eligible while the order is still in the preparation pipeline
+   * (PENDING / CONFIRMED / PROCESSING) and no courier booking is live.
+   * Idempotent: a second call while a request is PENDING returns it.
+   */
+  async requestCancellation(
+    vendorOrderId: string,
+    vendorId: string,
+    requesterId: string,
+    reason: string,
+  ) {
+    const vendorOrder = await prisma.vendorOrder.findUnique({
+      where: { id: vendorOrderId },
+      select: {
+        id: true,
+        vendorId: true,
+        status: true,
+        cancelRequestStatus: true,
+        courierOrderId: true,
+        courierOrders: {
+          select: { status: true, courierTrackingId: true, courierStatus: true },
+        },
+      },
+    });
+    if (!vendorOrder) throw new Error("Vendor order not found");
+    if (vendorOrder.vendorId !== vendorId) throw new Error("Unauthorized");
+
+    const text = String(reason ?? "").trim();
+    if (text.length < 5) throw new Error("Please give a reason (at least 5 characters)");
+    if (text.length > 500) throw new Error("Reason is too long (max 500 characters)");
+
+    if (vendorOrder.cancelRequestStatus === "PENDING") {
+      return { success: true, alreadyPending: true };
+    }
+    if (vendorOrder.status === "CANCELLED") throw new Error("This order is already cancelled");
+    if (!["PENDING", "CONFIRMED", "PROCESSING"].includes(vendorOrder.status)) {
+      throw new Error(
+        `Cancellation can only be requested while the order is pending, confirmed or processing (current: ${vendorOrder.status})`,
+      );
+    }
+    const bookingLive = vendorOrder.courierOrders.some((co) => {
+      const st = deriveBookingState(co as any);
+      return st === "IN_FLIGHT" || st === "NEEDS_RECONCILIATION" || (co.courierTrackingId && co.status !== "CANCELLED");
+    });
+    if (bookingLive) {
+      throw new Error("A courier booking is already in progress for this order — contact support instead of cancelling.");
+    }
+
+    await prisma.vendorOrder.update({
+      where: { id: vendorOrderId },
+      data: {
+        cancelRequestReason: text,
+        cancelRequestStatus: "PENDING",
+        cancelRequestAt: new Date(),
+        cancelRequestById: requesterId,
+        cancelRequestDecidedAt: null,
+        cancelRequestDecidedBy: null,
+      },
+    });
+    await prisma.auditLog.create({
+      data: {
+        action: "VENDOR_CANCEL_REQUESTED",
+        entity: "VendorOrder",
+        entityId: vendorOrderId,
+        newData: { reason: text, requestedBy: requesterId },
+        userId: requesterId,
+      },
+    });
+    return { success: true };
+  },
+
+  async getCommissionSummary(vendorOrderId: string, vendorId: string) {
+    const { resolveCommissionRateDecimal } = await import("../modules/commission/commission-rate.service.ts");
+    const { getPlatformSetting } = await import("../modules/shared/platform-settings.ts");
+
+    const [aitEnabledRow, aitRateRow] = await Promise.all([
+      getPlatformSetting("ait_enabled"),
+      getPlatformSetting("ait_rate"),
+    ]);
+    const aitEnabled = aitEnabledRow?.value === "true";
+    const aitRate = aitRateRow ? Number(aitRateRow.value) : 0;
+
+    const vo = await prisma.vendorOrder.findUnique({
+      where: { id: vendorOrderId },
+      include: {
+        items: {
+          include: {
+            variant: { include: { product: { select: { id: true, name: true, categoryId: true } } } },
+          },
+        },
+        vendor: { select: { id: true, storeName: true } },
+      },
+    });
+    if (!vo) return null;
+    if (vo.vendorId !== vendorId) throw new Error("Unauthorized");
+
+    const itemLines = await Promise.all(
+      vo.items.map(async (item) => {
+        const categoryId = item.variant.product.categoryId ?? null;
+        const resolved = await resolveCommissionRateDecimal(vendorId, categoryId);
+        const lineBase = Number(item.price) * item.quantity;
+        const commissionAmount = lineBase * Number(resolved.rate);
+        const aitAmount = aitEnabled ? commissionAmount * (aitRate / 100) : 0;
+        return {
+          orderItemId: item.id,
+          variantId: item.variantId,
+          productName: item.variant.product.name,
+          sku: item.variant.sku,
+          categoryId,
+          quantity: item.quantity,
+          unitPrice: Number(item.price),
+          lineBase,
+          commissionRate: resolved.percent,
+          commissionRateSource: resolved.source,
+          commissionAmount,
+          aitAmount,
+          netEarning: lineBase - commissionAmount - aitAmount,
+        };
+      })
+    );
+
+    const totalLineBase = itemLines.reduce((s, l) => s + l.lineBase, 0);
+    const totalCommission = itemLines.reduce((s, l) => s + l.commissionAmount, 0);
+    const totalAit = itemLines.reduce((s, l) => s + l.aitAmount, 0);
+
+    return {
+      vendorOrderId,
+      vendorId,
+      vendorName: vo.vendor.storeName,
+      status: vo.status,
+      deliveredAt: vo.deliveredAt,
+      aitEnabled,
+      aitRate,
+      items: itemLines,
+      summary: {
+        grossItemBase: totalLineBase,
+        totalCommission,
+        totalAit,
+        totalVendorDeductions: totalCommission + totalAit,
+        vendorGrossEarning: totalLineBase,
+        vendorNetPayable: totalLineBase - totalCommission - totalAit,
+        shippingCost: Number(vo.shippingCost),
+      },
+      note: "Commission is calculated from current rates. AIT is calculated for display — not yet posted to ledger.",
+    };
   },
 };

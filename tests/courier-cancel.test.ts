@@ -120,6 +120,10 @@ function setup(rows: Row[], opts: Opts = {}) {
     vendorOrderStatusEvent: {
       createMany: async ({ data }: any) => ({ count: data.length }),
     },
+    vendorOrderAcceptanceEvent: {
+      createMany: async ({ data }: any) => ({ count: data.length }),
+      create: async ({ data }: any) => data,
+    },
     courierOrder: {
       updateMany: async ({ where, data }: any) => {
         if (opts.courierUpdateFails) throw new Error("simulated database failure");

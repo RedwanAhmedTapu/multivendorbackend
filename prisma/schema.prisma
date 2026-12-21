@@ -3398,6 +3398,10 @@ model Order {
   paymentmethod         PaymentMethod
   codVerificationStatus String?
   riskScore             Decimal?              @default(0) @db.Decimal(5, 2)
+  /// Explainable fraud assessment written at placement (score, band, signals,
+  /// policy version). NULL for orders placed before this existed — readers
+  /// must derive the band from riskScore in that case.
+  riskAssessment        Json?
   checkoutSessions      CheckoutSession?
   conversations         Conversation[]
   courierOrders         CourierOrder[]
@@ -3411,9 +3415,25 @@ model Order {
   promotionRedemptions  PromotionRedemption[]
   itemDiscounts         OrderItemDiscount[]
   loyaltyTransactions   LoyaltyTransaction[]
+  notes                 OrderNote[]
 
   @@index([userId])
   @@map("orders")
+}
+
+/// Internal admin notes on an order — never exposed to customers or vendors.
+model OrderNote {
+  id         String   @id @default(cuid())
+  orderId    String
+  /// Display snapshot of who wrote it (admin/employee name or "System").
+  authorName String?
+  authorId   String?
+  body       String
+  createdAt  DateTime @default(now())
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, createdAt])
+  @@map("order_notes")
 }
 
 model VendorOrder {
@@ -3435,6 +3455,27 @@ model VendorOrder {
   /// Who cancelled: VENDOR | ADMIN | CUSTOMER | SYSTEM.
   cancelledByType      String?
   cancelReason         String?
+  /// Vendor-initiated cancellation request — reviewed by an admin before the
+  /// vendor order is actually cancelled. PENDING | APPROVED | REJECTED.
+  cancelRequestReason  String?
+  cancelRequestStatus  String?
+  cancelRequestAt      DateTime?
+  cancelRequestById    String?
+  cancelRequestDecidedAt   DateTime?
+  cancelRequestDecidedBy   String?
+  /// P1-1 acceptance workflow: current-state cache only — history lives in
+  /// vendor_order_acceptance_events. PENDING | ACCEPTED | REJECTED | EXPIRED
+  /// | NOT_APPLICABLE. Default PENDING is overwritten by migration backfill.
+  acceptanceStatus         String                   @default("PENDING")
+  /// Stamped once when the leg becomes actionable (CONFIRMED) or on admin
+  /// REINSTATE; immutable within one acceptance attempt. NULL = legacy leg
+  /// with no deadline (timeout job skips it).
+  acceptanceDeadlineAt     DateTime?
+  rejectedAt               DateTime?
+  rejectedById             String?
+  rejectionReason          String?
+  expiredAt                DateTime?
+  acceptanceEvents         VendorOrderAcceptanceEvent[]
   courierOrderId       String?
   courierOrders        CourierOrder[]
   deliveryCollections  DeliveryCollection[]
@@ -3450,7 +3491,34 @@ model VendorOrder {
   @@index([vendorId])
   @@index([vendorId, status])
   @@index([vendorId, deliveredAt])
+  /// Timeout job scan: actionable PENDING legs ordered by deadline.
+  @@index([acceptanceStatus, acceptanceDeadlineAt])
   @@map("vendor_orders")
+}
+
+/// P1-1: append-only acceptance lifecycle history. The mutable columns on
+/// VendorOrder are only the current-state cache; every PENDING / ACCEPTED /
+/// REJECTED / EXPIRED / REINSTATED / CANCELLED transition appends one row in
+/// the same transaction, so repeated reject→reinstate cycles keep full
+/// history. Follows the VendorOrderStatusEvent convention (Cascade —
+/// vendor_orders rows are never hard-deleted by application code).
+model VendorOrderAcceptanceEvent {
+  id            String       @id @default(cuid())
+  vendorOrderId String
+  /// PENDING | ACCEPTED | REJECTED | EXPIRED | REINSTATED | CANCELLED
+  event         String
+  /// VENDOR | ADMIN | SYSTEM | CUSTOMER
+  actorType     String
+  actorId       String?
+  /// Rejection reason (mandatory, 5-500 chars) or admin/system note.
+  reason        String?
+  /// Deadline in force for this attempt (PENDING/EXPIRED/REINSTATED context).
+  deadlineAt    DateTime?
+  createdAt     DateTime     @default(now())
+  vendorOrder   VendorOrder  @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+
+  @@index([vendorOrderId, createdAt])
+  @@map("vendor_order_acceptance_events")
 }
 
 model VendorOrderStatusEvent {
@@ -5638,6 +5706,14 @@ model CommissionRecord {
   commissionAmount Decimal          @db.Decimal(18, 2)
   vatOnCommission  Decimal?         @db.Decimal(18, 2)
   voucherId        String?
+  // K4 (2026-12-20): event-sourced idempotency + audit link. One row per
+  // accounting event per order item; reversals are separate REVERSED rows
+  // with negative amounts linked back via reversesRecordId.
+  eventKey         String           @unique
+  rateSource       String?
+  reversesRecordId String?
+  reversesRecord   CommissionRecord?  @relation("CommissionReversals", fields: [reversesRecordId], references: [id], onDelete: Restrict)
+  reversedBy       CommissionRecord[] @relation("CommissionReversals")
   status           CommissionStatus @default(PENDING)
   recognizedAt     DateTime?
   settledAt        DateTime?
@@ -5648,6 +5724,8 @@ model CommissionRecord {
   @@index([vendorId, status])
   @@index([orderId])
   @@index([status])
+  @@index([orderItemId])
+  @@index([reversesRecordId])
   @@map("commission_records")
 }
 

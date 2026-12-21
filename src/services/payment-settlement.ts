@@ -31,6 +31,7 @@
 
 import { lockOrderForPaymentSettlement, orderReservationIntact, STOCK_HOLD_AUDIT, STOCK_HOLD_REASON } from "./order-reservation.ts";
 import { classifyVerifiedPayment, isUnappliedReason, recordUnappliedPayment, type UnappliedReason } from "./payment-reconciliation.ts";
+import { resolveAcceptanceDeadline } from "../modules/vendor-order-acceptance/deadline.ts";
 
 export type SettlementOutcome = "CONFIRMED" | "HELD" | "UNAPPLIED" | "ALREADY";
 
@@ -97,7 +98,11 @@ export async function settleVerifiedPayment(db: any, a: SettleArgs): Promise<{ o
         where: { orderId: a.orderId, status: "PENDING" },
         select: { id: true },
       });
-      await tx.vendorOrder.updateMany({ where: { orderId: a.orderId, status: "PENDING" }, data: { status: "CONFIRMED" } });
+      const acceptanceDeadline = await resolveAcceptanceDeadline(tx);
+      await tx.vendorOrder.updateMany({
+        where: { orderId: a.orderId, status: "PENDING" },
+        data: { status: "CONFIRMED", acceptanceDeadlineAt: acceptanceDeadline },
+      });
       if (subOrders.length) {
         await tx.vendorOrderStatusEvent.createMany({
           data: subOrders.map((vo: { id: string }) => ({
@@ -106,6 +111,15 @@ export async function settleVerifiedPayment(db: any, a: SettleArgs): Promise<{ o
             toStatus: "CONFIRMED" as const,
             actorType: "SYSTEM",
             actorId: null,
+          })),
+        });
+        await tx.vendorOrderAcceptanceEvent.createMany({
+          data: subOrders.map((vo: { id: string }) => ({
+            vendorOrderId: vo.id,
+            event: "PENDING",
+            actorType: "SYSTEM",
+            actorId: null,
+            deadlineAt: acceptanceDeadline,
           })),
         });
       }

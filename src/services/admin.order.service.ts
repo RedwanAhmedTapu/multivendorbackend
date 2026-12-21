@@ -3,6 +3,7 @@ import { recordNotification } from "../lib/notify.ts";
 import type {
   OrderStatus,
   PaymentStatus,
+  FulfillmentStatus,
   RefundType,
   RefundStatus,
   CourierOrderStatus,
@@ -25,6 +26,7 @@ import { lockRefundableBalance, REFUND_EPSILON } from "./refund-balance.ts";
 import { isReservationIntact, lockOrderForReservation, orderReservationIntact, STOCK_HOLD_REASON } from "./order-reservation.ts";
 import { reconciliationOf } from "./payment-reconciliation.ts";
 import { buildCancelReason, type AdminCancelCategory } from "../constants/order-cancel.ts";
+import { resolveAcceptanceDeadline } from "../modules/vendor-order-acceptance/deadline.ts";
 
 const accountingService = new AccountingService();
 
@@ -33,11 +35,16 @@ export interface AdminOrderFilters {
   limit?: number;
   status?: OrderStatus;
   paymentStatus?: PaymentStatus;
+  fulfillmentStatus?: FulfillmentStatus;
   vendorId?: string;
   userId?: string;
   search?: string;
   fromDate?: string;
   toDate?: string;
+  /** Risk band filter — applied on the stored score (works for legacy orders too). */
+  riskBand?: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+  /** "review" = PENDING orders awaiting an admin decision (same set as /fraud-review). */
+  needsReview?: boolean;
 }
 
 // ------------------------------------------------------------------
@@ -126,6 +133,13 @@ const orderDetailInclude = {
             include: {
               product: { select: { id: true, name: true, slug: true } },
               images: { take: 1, orderBy: { sortOrder: "asc" as const } },
+              attributes: {
+                include: {
+                  attributeValue: {
+                    include: { attribute: { select: { name: true } } },
+                  },
+                },
+              },
             },
           },
         },
@@ -137,6 +151,9 @@ const orderDetailInclude = {
           courier_providers: { select: { name: true, displayName: true } },
         },
       },
+      // Per-vendor status timeline (VendorOrderStatusEvent) — who moved this
+      // vendor order and when. Admin-only surface; never sent to customers.
+      statusEvents: { orderBy: { createdAt: "asc" as const } },
     },
   },
   payments: { orderBy: { createdAt: "desc" as const } },
@@ -149,6 +166,9 @@ const orderDetailInclude = {
       offer: { select: { title: true, type: true, discountType: true } },
     },
   },
+  // Internal admin notes — admin-order routes only; customer/vendor order
+  // payloads use different includes and never see these.
+  notes: { orderBy: { createdAt: "asc" as const } },
 } as const;
 
 // ── Commission resolution (PHASE 2 Batch 1A-2, Part B + approved migration) ─
@@ -219,6 +239,15 @@ export function toReviewItem(o: any) {
   const latest = paid ?? (o.payments ?? [])[0] ?? null;
   const riskScore = o.riskScore == null ? null : Number(o.riskScore);
   const highRisk = (riskScore ?? 0) >= COD_REVIEW_RISK_THRESHOLD;
+  // riskAssessment is the explainable breakdown written at placement
+  // (order.service assessOrderRisk). Legacy orders have none — the band is
+  // then derived from the score with the same thresholds.
+  const assessment = (o.riskAssessment ?? null) as {
+    band?: string; signals?: { code: string; points: number; detail: string }[]; version?: number; assessedAt?: string;
+  } | null;
+  const riskBand =
+    assessment?.band ??
+    (riskScore == null ? null : riskScore >= 90 ? "CRITICAL" : riskScore >= 60 ? "HIGH" : riskScore >= 30 ? "MEDIUM" : "LOW");
   const stockReserved = isReservationIntact(o);
   const reviewReason = isCod
     ? highRisk ? "HIGH_RISK_COD" : "COD_AWAITING_CONFIRMATION"
@@ -233,6 +262,8 @@ export function toReviewItem(o: any) {
     orderStatus: o.status,
     paymentStatus: o.paymentStatus,
     riskScore,
+    riskBand,
+    riskSignals: (assessment?.signals ?? []).slice(0, 8),
     highRisk,
     reviewReason,
     stockReserved,
@@ -275,6 +306,16 @@ export const AdminOrderService = {
 
     if (filters.status) where.status = filters.status;
     if (filters.paymentStatus) where.paymentStatus = filters.paymentStatus;
+    if (filters.fulfillmentStatus) where.fulfillmentStatus = filters.fulfillmentStatus;
+    // "Needs review" ANDs with any explicit status filter (PENDING + status=X
+    // simply yields an empty set rather than silently dropping one filter).
+    if (filters.needsReview) where.AND = [...(where.AND ?? []), { status: "PENDING" as OrderStatus }];
+    // Band thresholds mirror OrderService.riskBandForScore — applied on the
+    // numeric score so orders placed before riskAssessment existed still match.
+    if (filters.riskBand === "LOW") where.riskScore = { lt: 30 };
+    else if (filters.riskBand === "MEDIUM") where.riskScore = { gte: 30, lt: 60 };
+    else if (filters.riskBand === "HIGH") where.riskScore = { gte: 60, lt: 90 };
+    else if (filters.riskBand === "CRITICAL") where.riskScore = { gte: 90 };
     if (filters.userId) where.userId = filters.userId;
     if (filters.vendorId)
       where.vendorOrders = { some: { vendorId: filters.vendorId } };
@@ -322,10 +363,53 @@ export const AdminOrderService = {
   },
 
   async getById(orderId: string) {
-    return prisma.order.findUnique({
+    const order = await prisma.order.findUnique({
       where: { id: orderId },
       include: orderDetailInclude,
     });
+    if (!order) return order;
+    // Audit trail for this order and its vendor orders — the order-detail
+    // drawer merges these with the status-event timeline. Bounded read.
+    const vendorOrderIds = order.vendorOrders.map((vo: any) => vo.id);
+    const [orderAudit, vendorAudit] = await Promise.all([
+      prisma.auditLog.findMany({
+        where: { entity: "Order", entityId: orderId },
+        orderBy: { createdAt: "desc" },
+        take: 50,
+        select: { id: true, action: true, entity: true, entityId: true, oldData: true, newData: true, userId: true, createdAt: true },
+      }),
+      vendorOrderIds.length
+        ? prisma.auditLog.findMany({
+            where: { entity: "VendorOrder", entityId: { in: vendorOrderIds } },
+            orderBy: { createdAt: "desc" },
+            take: 50,
+            select: { id: true, action: true, entity: true, entityId: true, oldData: true, newData: true, userId: true, createdAt: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    return { ...order, activity: [...orderAudit, ...vendorAudit].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt)) };
+  },
+
+  /** Internal note — admin order-management surface only. */
+  async addOrderNote(orderId: string, author: { id?: string; name?: string }, body: string) {
+    const order = await prisma.order.findUnique({ where: { id: orderId }, select: { id: true } });
+    if (!order) throw new Error("Order not found");
+    const text = String(body ?? "").trim();
+    if (!text) throw new Error("Note cannot be empty");
+    if (text.length > 2000) throw new Error("Note is too long (max 2000 characters)");
+    const note = await prisma.orderNote.create({
+      data: { orderId, body: text, authorId: author.id ?? null, authorName: author.name ?? "Admin" },
+    });
+    await prisma.auditLog.create({
+      data: {
+        action: "ORDER_NOTE_ADDED",
+        entity: "Order",
+        entityId: orderId,
+        newData: { noteId: note.id },
+        userId: author.id ?? null,
+      },
+    });
+    return note;
   },
 
   async getByVendorId(
@@ -571,6 +655,7 @@ export const AdminOrderService = {
           status: true,
           paymentStatus: true,
           riskScore: true,
+          riskAssessment: true,
           reservationReleasedAt: true,
           user: {
             select: {
@@ -686,9 +771,14 @@ export const AdminOrderService = {
         where: { orderId, status: "PENDING" },
         select: { id: true },
       });
+      // P1-1: legs becoming CONFIRMED here are acceptance-actionable — one
+      // shared deadline for the batch + PENDING acceptance events, same tx.
+      const acceptanceDeadline = pendingSubOrders.length
+        ? await resolveAcceptanceDeadline(tx)
+        : null;
       await tx.vendorOrder.updateMany({
         where: { orderId, status: "PENDING" },
-        data: { status: "CONFIRMED" },
+        data: { status: "CONFIRMED", acceptanceDeadlineAt: acceptanceDeadline },
       });
       if (pendingSubOrders.length) {
         await tx.vendorOrderStatusEvent.createMany({
@@ -698,6 +788,15 @@ export const AdminOrderService = {
             toStatus: "CONFIRMED" as const,
             actorType,
             actorId,
+          })),
+        });
+        await tx.vendorOrderAcceptanceEvent.createMany({
+          data: pendingSubOrders.map((vo) => ({
+            vendorOrderId: vo.id,
+            event: "PENDING",
+            actorType,
+            actorId,
+            deadlineAt: acceptanceDeadline,
           })),
         });
       }
@@ -886,6 +985,8 @@ export const AdminOrderService = {
           cancelledAt: new Date(),
           cancelledByType: "ADMIN",
           cancelReason: buildCancelReason("FRAUD", reason),
+          // P1-1: cancelled legs are out of the acceptance workflow.
+          acceptanceStatus: "NOT_APPLICABLE",
         },
       });
       if (subOrdersToCancel.length) {
@@ -896,6 +997,15 @@ export const AdminOrderService = {
             toStatus: "CANCELLED" as const,
             actorType: "ADMIN",
             actorId: adminId,
+          })),
+        });
+        await tx.vendorOrderAcceptanceEvent.createMany({
+          data: subOrdersToCancel.map((vo) => ({
+            vendorOrderId: vo.id,
+            event: "CANCELLED",
+            actorType: "ADMIN",
+            actorId: adminId,
+            reason: buildCancelReason("FRAUD", reason),
           })),
         });
       }
@@ -975,6 +1085,11 @@ export const AdminOrderService = {
       );
     }
 
+    // CourierOrder ids seen inside the cancellation tx — provider-side
+    // cancellation runs AFTER commit (network I/O must never sit inside a
+    // Prisma transaction).
+    const courierOrderIdsForProviderCancel: string[] = [];
+
     await runStockMutation(prisma, async (tx) => {
       // 1C-17: the guards above ran on a read OUTSIDE this transaction.
       // Re-verify the same rules against current state inside the
@@ -1042,6 +1157,8 @@ export const AdminOrderService = {
           cancelledAt: new Date(),
           cancelledByType: "ADMIN",
           cancelReason: storedCancelReason,
+          // P1-1: cancelled legs are out of the acceptance workflow.
+          acceptanceStatus: "NOT_APPLICABLE",
         },
       });
       if (subOrdersToCancel.length) {
@@ -1052,6 +1169,15 @@ export const AdminOrderService = {
             toStatus: "CANCELLED" as const,
             actorType: "ADMIN",
             actorId: adminId,
+          })),
+        });
+        await tx.vendorOrderAcceptanceEvent.createMany({
+          data: subOrdersToCancel.map((vo) => ({
+            vendorOrderId: vo.id,
+            event: "CANCELLED",
+            actorType: "ADMIN",
+            actorId: adminId,
+            reason: storedCancelReason,
           })),
         });
       }
@@ -1066,6 +1192,7 @@ export const AdminOrderService = {
       );
       for (const vo of order.vendorOrders) {
         for (const co of currentCourierOrders.get(vo.id) ?? []) {
+          courierOrderIdsForProviderCancel.push(co.id);
           const { cancelled } = await courierService.cancelCourierOrder(co.id, tx);
           if (!cancelled) {
             await tx.auditLog.create({
@@ -1110,6 +1237,39 @@ export const AdminOrderService = {
     // paid pre-delivery cancel (idempotent: no POSTED 0a voucher → no-op).
     if (paidPayment) {
       await reverseEvent0aForOrder(orderId, `Admin cancel: ${storedCancelReason}`, adminId);
+    }
+
+    // Provider-side cancellation, post-commit and best-effort: RedX gets a
+    // real PATCH /parcels cancel; providers without a verified cancel API
+    // return an explicit UNSUPPORTED/manual-action result that is audited —
+    // never reported as a confirmed provider cancellation.
+    for (const coId of courierOrderIdsForProviderCancel) {
+      try {
+        const providerCancel = await courierService.cancelConsignmentAtProvider(coId, {
+          reason: storedCancelReason,
+        });
+        if (providerCancel.attempted || providerCancel.result === "UNSUPPORTED") {
+          await prisma.auditLog.create({
+            data: {
+              action: "COURIER_PROVIDER_CANCEL",
+              entity: "CourierOrder",
+              entityId: coId,
+              newData: providerCancel,
+              userId: adminId,
+            },
+          });
+        }
+      } catch (e: any) {
+        await prisma.auditLog.create({
+          data: {
+            action: "COURIER_PROVIDER_CANCEL_FAILED",
+            entity: "CourierOrder",
+            entityId: coId,
+            newData: { error: e?.message ?? "provider cancel failed" },
+            userId: adminId,
+          },
+        });
+      }
     }
 
     if (order.userId) {
@@ -1203,16 +1363,24 @@ export const AdminOrderService = {
     }
 
     await prisma.$transaction(async (tx) => {
-      // Guarded on the status read above: a concurrent change (e.g. a
-      // cancellation) is never overwritten.
+      // P1-1: CONFIRMED->PROCESSING is an acceptance decision — only while
+      // acceptanceStatus='PENDING'. REJECTED/EXPIRED legs can only re-enter
+      // PENDING via the explicit admin REINSTATE review; the guard lives in
+      // the update itself so it cannot race accept/reject/expire.
+      const requiresAcceptance = oldStatus === "CONFIRMED" && newStatus === "PROCESSING";
       const moved = await tx.vendorOrder.updateMany({
-        where: { id: vendorOrderId, orderId, status: oldStatus },
+        where: {
+          id: vendorOrderId,
+          orderId,
+          status: oldStatus,
+          ...(requiresAcceptance ? { acceptanceStatus: "PENDING" } : {}),
+        },
         data: {
           status: newStatus,
-          // First CONFIRMED -> PROCESSING stamps acceptance; never overwritten.
           ...(newStatus === "PROCESSING" && !vendorOrder.acceptedAt
             ? { acceptedAt: new Date() }
             : {}),
+          ...(requiresAcceptance ? { acceptanceStatus: "ACCEPTED" } : {}),
         },
       });
       if (moved.count !== 1) {
@@ -1227,6 +1395,17 @@ export const AdminOrderService = {
           actorId: adminId,
         },
       });
+      if (requiresAcceptance) {
+        await tx.vendorOrderAcceptanceEvent.create({
+          data: {
+            vendorOrderId,
+            event: "ACCEPTED",
+            actorType: "ADMIN",
+            actorId: adminId,
+            reason: note ?? null,
+          },
+        });
+      }
       await recalculateMasterOrderStatus(tx, orderId);
       await tx.auditLog.create({
         data: {
@@ -1260,6 +1439,196 @@ export const AdminOrderService = {
     // is gone — DELIVERED can no longer be set through this override; delivery
     // accounting runs only from courier events.)
     return { success: true, oldStatus, newStatus };
+  },
+
+  /**
+   * Decide a vendor's cancellation request (POST .../cancel-request/approve|reject).
+   *
+   * Approve cancels ONLY this vendor order: guarded update, stock release for
+   * its items, status event, master-order recalc, audit + notifications.
+   * Sibling vendors' items are never touched. Paid orders are NOT auto-refunded
+   * — the refund goes through the existing refund flow (the result flags
+   * refundReviewRequired so the UI can point the admin there).
+   */
+  async decideVendorCancelRequest(
+    orderId: string,
+    vendorOrderId: string,
+    adminId: string,
+    approve: boolean,
+    note?: string,
+  ) {
+    const vendorOrder = await prisma.vendorOrder.findUnique({
+      where: { id: vendorOrderId, orderId },
+      select: {
+        id: true,
+        vendorId: true,
+        status: true,
+        cancelRequestStatus: true,
+        cancelRequestReason: true,
+        order: { select: { userId: true, orderNumber: true, paymentStatus: true } },
+        items: { select: { id: true } },
+        courierOrders: { select: { status: true, courierTrackingId: true, courierStatus: true } },
+      },
+    });
+    if (!vendorOrder) throw new Error("Vendor order not found");
+    if (vendorOrder.cancelRequestStatus !== "PENDING") {
+      throw new OrderStatusTransitionError(409, "This cancellation request was already decided — refresh and try again.");
+    }
+
+    if (!approve) {
+      const rejected = await prisma.vendorOrder.updateMany({
+        where: { id: vendorOrderId, cancelRequestStatus: "PENDING" },
+        data: {
+          cancelRequestStatus: "REJECTED",
+          cancelRequestDecidedAt: new Date(),
+          cancelRequestDecidedBy: adminId,
+        },
+      });
+      if (rejected.count !== 1) {
+        throw new OrderStatusTransitionError(409, "This cancellation request was already decided — refresh and try again.");
+      }
+      await prisma.auditLog.create({
+        data: {
+          action: "VENDOR_CANCEL_REQUEST_REJECTED",
+          entity: "VendorOrder",
+          entityId: vendorOrderId,
+          newData: { decidedBy: adminId, note },
+          userId: adminId,
+        },
+      });
+      await recordNotification(prisma, {
+        data: {
+          type: "ORDER",
+          title: "Cancellation Request Rejected",
+          message: `Your cancellation request for order ${vendorOrder.order.orderNumber} was rejected${note ? `: ${note}` : "."}`,
+          targetType: "VENDOR",
+          targetId: vendorOrder.vendorId,
+          orderId,
+        },
+      });
+      return { success: true, decision: "REJECTED" as const };
+    }
+
+    // ── Approve: guarded per-vendor-order cancellation ──
+    const oldStatus = vendorOrder.status;
+    if (!["PENDING", "CONFIRMED", "PROCESSING"].includes(oldStatus)) {
+      throw new OrderStatusTransitionError(
+        422,
+        `This vendor order can no longer be cancelled (status: ${oldStatus}) — it may already be packed or shipped.`,
+      );
+    }
+    const bookingLive = vendorOrder.courierOrders.some(
+      (co) => co.status !== "CANCELLED" && (co.courierTrackingId || co.courierStatus !== BOOKING_PENDING),
+    );
+    if (bookingLive) {
+      throw new OrderStatusTransitionError(
+        409,
+        "A courier booking is already in progress for this order — reconcile the shipment before cancelling.",
+      );
+    }
+
+    const paid = vendorOrder.order.paymentStatus === "PAID" || vendorOrder.order.paymentStatus === "PARTIALLY_REFUNDED";
+    let claimed = false;
+    await prisma.$transaction(async (tx) => {
+      const moved = await tx.vendorOrder.updateMany({
+        where: { id: vendorOrderId, status: oldStatus, cancelRequestStatus: "PENDING" },
+        data: {
+          status: "CANCELLED",
+          cancelledAt: new Date(),
+          cancelledByType: "VENDOR",
+          cancelReason: `Vendor cancellation request approved by admin${note ? `: ${note}` : ""}`,
+          cancelRequestStatus: "APPROVED",
+          cancelRequestDecidedAt: new Date(),
+          cancelRequestDecidedBy: adminId,
+          acceptanceStatus: "NOT_APPLICABLE",
+        },
+      });
+      if (moved.count !== 1) {
+        throw new OrderStatusTransitionError(409, "This vendor order or its cancellation request changed in the meantime — refresh and try again.");
+      }
+      claimed = true;
+      await tx.vendorOrderStatusEvent.create({
+        data: {
+          vendorOrderId,
+          fromStatus: oldStatus,
+          toStatus: "CANCELLED",
+          actorType: "ADMIN",
+          actorId: adminId,
+        },
+      });
+      await tx.vendorOrderAcceptanceEvent.create({
+        data: {
+          vendorOrderId,
+          event: "CANCELLED",
+          actorType: "ADMIN",
+          actorId: adminId,
+          reason: `Vendor cancellation request approved by admin${note ? `: ${note}` : ""}`,
+        },
+      });
+      // Release this vendor's reserved stock only — sibling items untouched.
+      for (const item of vendorOrder.items) {
+        await releaseAllocationsForOrderItem(tx, item.id);
+      }
+      await recalculateMasterOrderStatus(tx, orderId);
+      await tx.auditLog.create({
+        data: {
+          action: "VENDOR_CANCEL_REQUEST_APPROVED",
+          entity: "VendorOrder",
+          entityId: vendorOrderId,
+          oldData: { status: oldStatus, cancelRequestStatus: "PENDING" },
+          newData: {
+            status: "CANCELLED",
+            vendorRequestReason: vendorOrder.cancelRequestReason,
+            decidedBy: adminId,
+            note,
+            refundReviewRequired: paid,
+          },
+          userId: adminId,
+        },
+      });
+      if (paid) {
+        await tx.auditLog.create({
+          data: {
+            action: "VENDOR_CANCEL_PAID_REFUND_REVIEW",
+            entity: "Order",
+            entityId: orderId,
+            newData: { vendorOrderId, note: "Paid order — issue the refund through the refund flow" },
+            userId: adminId,
+          },
+        });
+      }
+    });
+    if (!claimed) {
+      throw new OrderStatusTransitionError(409, "This vendor order changed in the meantime — refresh and try again.");
+    }
+
+    await Promise.all([
+      vendorOrder.vendorId
+        ? recordNotification(prisma, {
+            data: {
+              type: "ORDER",
+              title: "Cancellation Request Approved",
+              message: `Your cancellation request for order ${vendorOrder.order.orderNumber} was approved — the items were released from fulfillment.`,
+              targetType: "VENDOR",
+              targetId: vendorOrder.vendorId,
+              orderId,
+            },
+          })
+        : Promise.resolve(),
+      vendorOrder.order.userId
+        ? recordNotification(prisma, {
+            data: {
+              type: "ORDER",
+              title: "Item Unavailable",
+              message: `An item in your order ${vendorOrder.order.orderNumber} is no longer available${paid ? " — a refund for it will be processed" : ""}.`,
+              targetType: "USER",
+              targetId: vendorOrder.order.userId,
+              orderId,
+            },
+          })
+        : Promise.resolve(),
+    ]);
+    return { success: true, decision: "APPROVED" as const, refundReviewRequired: paid };
   },
 
   /**
@@ -2151,5 +2520,284 @@ export const AdminOrderService = {
     }
 
     return { order };
+  },
+
+  // =====================================================
+  // BULK OPERATIONS (Phase 4)
+  // Each order runs through the SAME guarded single-order service inside
+  // its own transaction — eligibility (status, payment verified, stock
+  // reservation, live courier booking) is re-checked per order, so a mixed
+  // selection yields per-row succeeded/skipped/failed results and partial
+  // success is real. Bounded batch; retries are safe because every underlying
+  // mutation is idempotent/guarded.
+  // =====================================================
+
+  async bulkOrderAction(
+    action: "confirm" | "cancel",
+    orderIds: string[],
+    adminId: string,
+    opts: { reason?: string; category?: AdminCancelCategory } = {},
+  ) {
+    const ids = [...new Set((orderIds ?? []).map(String).filter(Boolean))];
+    if (!ids.length) throw new Error("No orders selected");
+    if (ids.length > 50) throw new Error("Bulk actions are limited to 50 orders per request");
+    if (action === "cancel" && !(opts.reason ?? "").trim()) {
+      throw new Error("A reason is required for bulk cancellation");
+    }
+
+    // Resolve order numbers up front for readable per-row results.
+    const rows = await prisma.order.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, orderNumber: true },
+    });
+    const numberById = new Map(rows.map((o) => [o.id, o.orderNumber]));
+
+    const results: {
+      orderId: string;
+      orderNumber: string | null;
+      outcome: "succeeded" | "skipped" | "failed";
+      reason?: string;
+    }[] = [];
+
+    for (const orderId of ids) {
+      const orderNumber = numberById.get(orderId) ?? null;
+      try {
+        if (action === "confirm") {
+          const r: any = await AdminOrderService.confirmOrder(orderId, adminId, "Bulk confirm");
+          results.push({
+            orderId,
+            orderNumber,
+            outcome: r?.skipped ? "skipped" : "succeeded",
+            reason: r?.reason,
+          });
+        } else {
+          await AdminOrderService.cancelOrder(
+            orderId,
+            adminId,
+            (opts.reason ?? "").trim(),
+            opts.category ?? "OTHER",
+          );
+          results.push({ orderId, orderNumber, outcome: "succeeded" });
+        }
+      } catch (e: any) {
+        results.push({
+          orderId,
+          orderNumber,
+          outcome: "failed",
+          reason: String(e?.message ?? "Unknown error").slice(0, 300),
+        });
+      }
+    }
+
+    const summary = {
+      total: ids.length,
+      succeeded: results.filter((r) => r.outcome === "succeeded").length,
+      skipped: results.filter((r) => r.outcome === "skipped").length,
+      failed: results.filter((r) => r.outcome === "failed").length,
+    };
+    await prisma.auditLog.create({
+      data: {
+        action: action === "confirm" ? "ORDERS_BULK_CONFIRMED" : "ORDERS_BULK_CANCELLED",
+        entity: "Order",
+        entityId: ids.join(","),
+        newData: { ...summary, reason: opts.reason, category: opts.category },
+        userId: adminId,
+      },
+    });
+    return { action, summary, results };
+  },
+
+  async getAnalytics(period: "daily" | "weekly" | "monthly", vendorId?: string) {
+    const now = new Date();
+    const points: { label: string; from: Date; to: Date }[] = [];
+
+    if (period === "daily") {
+      for (let i = 29; i >= 0; i--) {
+        const d = new Date(now);
+        d.setDate(d.getDate() - i);
+        const from = new Date(d); from.setHours(0,0,0,0);
+        const to = new Date(d); to.setHours(23,59,59,999);
+        points.push({ label: from.toISOString().slice(0,10), from, to });
+      }
+    } else if (period === "weekly") {
+      for (let i = 11; i >= 0; i--) {
+        const d = new Date(now);
+        d.setDate(d.getDate() - i * 7);
+        const from = new Date(d); from.setDate(from.getDate() - from.getDay()); from.setHours(0,0,0,0);
+        const to = new Date(from); to.setDate(to.getDate() + 6); to.setHours(23,59,59,999);
+        points.push({ label: `W${from.toISOString().slice(0,10)}`, from, to });
+      }
+    } else {
+      for (let i = 11; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+        const from = new Date(d.getFullYear(), d.getMonth(), 1);
+        const to = new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59, 999);
+        points.push({ label: `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`, from, to });
+      }
+    }
+
+    const result = await Promise.all(points.map(async (p) => {
+      const whereVo: any = { status: "DELIVERED", deliveredAt: { gte: p.from, lte: p.to } };
+      if (vendorId) whereVo.vendorId = vendorId;
+      const whereOrder: any = { createdAt: { gte: p.from, lte: p.to } };
+      if (vendorId) whereOrder.vendorOrders = { some: { vendorId } };
+
+      const [rev, cnt] = await Promise.all([
+        prisma.vendorOrder.aggregate({ where: whereVo, _sum: { subtotal: true } }),
+        prisma.order.count({ where: whereOrder }),
+      ]);
+      // Field name `date` matches the frontend AnalyticsDataPoint contract
+      // (adminOrderApi.ts) — `label` was a latent mismatch with no consumers.
+      return { date: p.label, revenue: Number(rev._sum.subtotal ?? 0), orders: cnt };
+    }));
+
+    return result;
+  },
+
+  async getOrderCommissionSummary(orderId: string) {
+    const { resolveCommissionRateDecimal } = await import("../modules/commission/commission-rate.service.ts");
+    const { getPlatformSetting } = await import("../modules/shared/platform-settings.ts");
+
+    // Load AIT settings
+    const [aitEnabledRow, aitRateRow] = await Promise.all([
+      getPlatformSetting("ait_enabled"),
+      getPlatformSetting("ait_rate"),
+    ]);
+    const aitEnabled = aitEnabledRow?.value === "true";
+    const aitRate = aitRateRow ? Number(aitRateRow.value) : 0;
+
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        vendorOrders: {
+          include: {
+            items: {
+              include: {
+                variant: { include: { product: { select: { id: true, name: true, categoryId: true } } } },
+              },
+            },
+            vendor: { select: { id: true, storeName: true } },
+          },
+        },
+      },
+    });
+    if (!order) return null;
+
+    const vendorSummaries = await Promise.all(
+      order.vendorOrders.map(async (vo) => {
+        const itemLines = await Promise.all(
+          vo.items.map(async (item) => {
+            const categoryId = item.variant.product.categoryId ?? null;
+            const resolved = await resolveCommissionRateDecimal(vo.vendorId, categoryId);
+            const lineBase = Number(item.price) * item.quantity;
+            const commissionAmount = lineBase * Number(resolved.rate);
+            const aitAmount = aitEnabled ? commissionAmount * (aitRate / 100) : 0;
+            return {
+              orderItemId: item.id,
+              variantId: item.variantId,
+              productName: item.variant.product.name,
+              sku: item.variant.sku,
+              categoryId,
+              quantity: item.quantity,
+              unitPrice: Number(item.price),
+              lineBase,
+              commissionRate: resolved.percent,
+              commissionRateSource: resolved.source,
+              commissionAmount,
+              aitAmount,
+              netEarning: lineBase - commissionAmount - aitAmount,
+            };
+          })
+        );
+
+        const totalLineBase = itemLines.reduce((s, l) => s + l.lineBase, 0);
+        const totalCommission = itemLines.reduce((s, l) => s + l.commissionAmount, 0);
+        const totalAit = itemLines.reduce((s, l) => s + l.aitAmount, 0);
+        const totalNetEarning = itemLines.reduce((s, l) => s + l.netEarning, 0);
+
+        return {
+          vendorOrderId: vo.id,
+          vendorId: vo.vendorId,
+          vendorName: vo.vendor.storeName,
+          status: vo.status,
+          deliveredAt: vo.deliveredAt,
+          items: itemLines,
+          summary: {
+            grossItemBase: totalLineBase,
+            totalCommission,
+            totalAit,
+            totalVendorDeductions: totalCommission + totalAit,
+            vendorGrossEarning: totalLineBase,
+            vendorNetPayable: totalNetEarning,
+            shippingCost: Number(vo.shippingCost),
+          },
+        };
+      })
+    );
+
+    const orderTotals = {
+      grossItemBase: vendorSummaries.reduce((s, v) => s + v.summary.grossItemBase, 0),
+      totalCommission: vendorSummaries.reduce((s, v) => s + v.summary.totalCommission, 0),
+      totalAit: vendorSummaries.reduce((s, v) => s + v.summary.totalAit, 0),
+      vendorNetPayable: vendorSummaries.reduce((s, v) => s + v.summary.vendorNetPayable, 0),
+    };
+
+    return {
+      orderId,
+      orderNumber: order.orderNumber,
+      aitEnabled,
+      aitRate,
+      vendorSummaries,
+      orderTotals,
+      note: "Commission is calculated from current rates. AIT is calculated for display — not yet posted to ledger.",
+    };
+  },
+
+  async getOrderVouchers(orderId: string) {
+    const vouchers = await prisma.voucher.findMany({
+      where: { orderId },
+      orderBy: { voucherDate: "asc" },
+      include: {
+        ledgerEntries: {
+          include: {
+            account: { select: { id: true, name: true, code: true, accountClass: true, nature: true } },
+          },
+          orderBy: { debitAmount: "desc" },
+        },
+      },
+    });
+    return vouchers.map((v) => ({
+      id: v.id,
+      voucherNumber: v.voucherNumber,
+      voucherType: v.voucherType,
+      eventTrigger: v.eventTrigger,
+      entityType: v.entityType,
+      entityId: v.entityId,
+      vendorId: v.vendorId,
+      status: v.status,
+      isLocked: v.isLocked,
+      isReversed: v.isReversed,
+      reversalOfId: v.reversalOfId,
+      reversedById: v.reversedById,
+      totalDebit: Number(v.totalDebit),
+      totalCredit: Number(v.totalCredit),
+      voucherDate: v.voucherDate,
+      postingDate: v.postingDate,
+      narration: v.narration,
+      lineItemDetails: v.lineItemDetails,
+      idempotencyKey: v.idempotencyKey,
+      ledgerEntries: v.ledgerEntries.map((e) => ({
+        id: e.id,
+        accountId: e.accountId,
+        accountName: e.account.name,
+        accountCode: e.account.code,
+        accountClass: e.account.accountClass,
+        nature: e.account.nature,
+        debitAmount: Number(e.debitAmount),
+        creditAmount: Number(e.creditAmount),
+        description: e.description,
+        entryDate: e.entryDate,
+      })),
+    }));
   },
 };

@@ -2,7 +2,7 @@
 import type { Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { OrderService } from "../services/order.service.ts";
-import { AdminOrderService, OrderStatusTransitionError, RefundStateConflictError } from "../services/admin.order.service.ts";
+import { AdminOrderService, OrderStatusTransitionError, RefundStateConflictError, type AdminOrderFilters } from "../services/admin.order.service.ts";
 import type {
   OrderStatus,
   PaymentStatus,
@@ -15,6 +15,7 @@ import {
   ADMIN_CANCEL_CATEGORIES,
   normalizeAdminCancelCategory,
 } from "../constants/order-cancel.ts";
+import { vendorOrderAcceptanceService } from "../modules/vendor-order-acceptance/service.ts";
 
 const accountingService = new AccountingService();
 
@@ -60,6 +61,36 @@ export const AdminOrderController = {
   // =====================================================
 
   /**
+   * Bulk confirm or cancel orders — per-order guarded processing with
+   * per-row results. POST /api/admin-orders/bulk
+   * Body: { action: "confirm"|"cancel", orderIds: string[], reason?: string, category?: string }
+   */
+  async bulkOrderAction(req: Request, res: Response) {
+    try {
+      const { action, orderIds, reason, category } = req.body ?? {};
+      if (action !== "confirm" && action !== "cancel") {
+        return res.status(400).json({ success: false, message: 'action must be "confirm" or "cancel"' });
+      }
+      if (!Array.isArray(orderIds)) {
+        return res.status(400).json({ success: false, message: "orderIds must be an array" });
+      }
+      const adminId = req.user?.rawId ?? req.user?.id;
+      const result = await AdminOrderService.bulkOrderAction(
+        action,
+        orderIds,
+        adminId,
+        {
+          reason: typeof reason === "string" ? reason : undefined,
+          category: normalizeAdminCancelCategory(category) ?? undefined,
+        },
+      );
+      return res.json({ success: true, data: result });
+    } catch (error: any) {
+      return res.status(400).json({ success: false, message: error.message || "Bulk action failed" });
+    }
+  },
+
+  /**
    * Get all orders (all vendors, all statuses, all filters)
    * GET /api/admin-orders
    */
@@ -88,6 +119,8 @@ export const AdminOrderController = {
         search: req.query.search as string | undefined,
         fromDate: req.query.fromDate as string | undefined,
         toDate: req.query.toDate as string | undefined,
+        riskBand: req.query.riskBand as AdminOrderFilters["riskBand"],
+        needsReview: req.query.needsReview === "true" || req.query.needsReview === "1",
       });
 
       return res.json({
@@ -128,6 +161,56 @@ export const AdminOrderController = {
         success: false,
         message: error.message || "Failed to fetch order",
       });
+    }
+  },
+
+  /**
+   * Add an internal note to an order (admin order-management only — the note
+   * is stored on OrderNote and never exposed to customer/vendor payloads).
+   * POST /api/admin-orders/:id/notes   Body: { body: string }
+   */
+  async addNote(req: Request, res: Response) {
+    try {
+      const { id } = req.params;
+      const user = (req as any).user;
+      const note = await AdminOrderService.addOrderNote(
+        id,
+        { id: user?.rawId ?? user?.id, name: user?.name ?? user?.email ?? "Admin" },
+        String(req.body?.body ?? ""),
+      );
+      return res.status(201).json({ success: true, data: note });
+    } catch (error: any) {
+      const status = /not found/i.test(error?.message ?? "") ? 404 : 400;
+      return res.status(status).json({ success: false, message: error.message || "Failed to add note" });
+    }
+  },
+
+  /**
+   * Decide a vendor's cancellation request for one vendor order.
+   * POST /api/admin-orders/:id/vendor-orders/:vendorOrderId/cancel-request/:decision
+   * decision = approve | reject. Body: { note?: string }
+   */
+  async decideVendorCancelRequest(req: Request, res: Response) {
+    try {
+      const { id, vendorOrderId, decision } = req.params;
+      if (decision !== "approve" && decision !== "reject") {
+        return res.status(400).json({ success: false, message: "decision must be approve or reject" });
+      }
+      const adminId = req.user?.rawId ?? req.user?.id;
+      const result = await AdminOrderService.decideVendorCancelRequest(
+        id,
+        vendorOrderId,
+        adminId,
+        decision === "approve",
+        typeof req.body?.note === "string" ? req.body.note : undefined,
+      );
+      return res.json({ success: true, data: result });
+    } catch (error: any) {
+      if (error instanceof OrderStatusTransitionError) {
+        return res.status(error.statusCode).json({ success: false, code: error.code, message: error.message });
+      }
+      const status = /not found/i.test(error?.message ?? "") ? 404 : 400;
+      return res.status(status).json({ success: false, message: error.message || "Failed to decide cancellation request" });
     }
   },
 
@@ -886,5 +969,135 @@ async seedVendorCOA  (req: Request, res: Response) {
   } catch (error: any) {
     res.status(400).json({ success: false, message: error.message });
   }
-}
+},
+
+  async getOrderCommissionSummary(req: Request, res: Response) {
+    try {
+      const { id } = req.params;
+      const data = await AdminOrderService.getOrderCommissionSummary(id);
+      if (!data) return res.status(404).json({ success: false, message: "Order not found" });
+      return res.json({ success: true, data });
+    } catch (e: any) {
+      return res.status(500).json({ success: false, message: e.message });
+    }
+  },
+
+  async getOrderVouchers(req: Request, res: Response) {
+    try {
+      const { id } = req.params;
+      const data = await AdminOrderService.getOrderVouchers(id);
+      return res.json({ success: true, data });
+    } catch (e: any) {
+      return res.status(500).json({ success: false, message: e.message });
+    }
+  },
+
+  // =====================================================
+  // VENDOR ORDER ACCEPTANCE (P1-1)
+  // =====================================================
+
+  /**
+   * Acceptance review queue — REJECTED/EXPIRED legs by default; pass
+   * ?status=PENDING[&breachingOnly=1] for the actionable window.
+   * GET /api/admin-orders/acceptance-queue?status=&page=&limit=
+   */
+  async getAcceptanceQueue(req: Request, res: Response) {
+    try {
+      const status = String(req.query.status ?? "").toUpperCase() || undefined;
+      const data = await vendorOrderAcceptanceService.listQueue({
+        status: status && ["PENDING", "REJECTED", "EXPIRED"].includes(status) ? status : undefined,
+        breachingOnly: req.query.breachingOnly === "1" || req.query.breachingOnly === "true",
+        page: req.query.page ? Number(req.query.page) : undefined,
+        limit: req.query.limit ? Number(req.query.limit) : undefined,
+      });
+      return res.json({ success: true, data });
+    } catch (e: any) {
+      return res.status(500).json({ success: false, message: e.message });
+    }
+  },
+
+  /**
+   * Review a flagged acceptance leg.
+   * POST /api/admin-orders/:id/vendor-orders/:vendorOrderId/acceptance-review
+   * Body: { action: "REINSTATE" | "CANCEL", note?: string, reason?: string, reasonCategory?: string }
+   * REINSTATE → back to PENDING with a fresh deadline (new attempt).
+   * CANCEL → delegates to the whole-order cancel (affects ALL vendor legs).
+   */
+  async reviewAcceptance(req: Request, res: Response) {
+    try {
+      const adminId = req.user?.rawId ?? req.user?.id;
+      if (!adminId) return res.status(401).json({ success: false, message: "Unauthorized" });
+      const { id: orderId, vendorOrderId } = req.params;
+      const { action, note, reason, reasonCategory } = req.body ?? {};
+
+      if (action === "REINSTATE") {
+        const result = await vendorOrderAcceptanceService.reinstate(
+          vendorOrderId,
+          adminId,
+          note ? String(note) : undefined,
+        );
+        if (!result.ok) {
+          return res.status(409).json({
+            success: false,
+            message: "This leg can't be reinstated — it must still be CONFIRMED and flagged REJECTED/EXPIRED, with the order not cancelled.",
+          });
+        }
+        return res.json({ success: true, message: "Order reinstated for acceptance" });
+      }
+
+      if (action === "CANCEL") {
+        const category = normalizeAdminCancelCategory(reasonCategory);
+        if (!category) {
+          return res.status(400).json({
+            success: false,
+            message: `reasonCategory is required (${ADMIN_CANCEL_CATEGORIES.join(", ")})`,
+          });
+        }
+        // CANCEL cancels the WHOLE master order (all vendor legs) — same as
+        // the existing admin cancel; this is intentional, not per-leg.
+        const result = await AdminOrderService.cancelOrder(
+          orderId,
+          adminId,
+          String(note ?? reason ?? "Acceptance review cancellation").trim(),
+          category,
+        );
+        return res.json({ success: true, data: result, message: "Order cancelled" });
+      }
+
+      return res.status(400).json({ success: false, message: 'action must be "REINSTATE" or "CANCEL"' });
+    } catch (e: any) {
+      return res.status(400).json({ success: false, message: e.message || "Acceptance review failed" });
+    }
+  },
+
+  /**
+   * GET /api/admin-orders/acceptance-settings — configured window (hours).
+   */
+  async getAcceptanceSettings(_req: Request, res: Response) {
+    try {
+      const hours = await vendorOrderAcceptanceService.getAcceptanceHours();
+      return res.json({ success: true, data: { hours } });
+    } catch (e: any) {
+      return res.status(500).json({ success: false, message: e.message });
+    }
+  },
+
+  /**
+   * PUT /api/admin-orders/acceptance-settings — set the window in hours.
+   * Body: { hours: number, note?: string }. Existing deadlines are immutable.
+   */
+  async setAcceptanceSettings(req: Request, res: Response) {
+    try {
+      const adminId = req.user?.rawId ?? req.user?.id;
+      if (!adminId) return res.status(401).json({ success: false, message: "Unauthorized" });
+      const hours = Number(req.body?.hours);
+      if (!Number.isFinite(hours) || hours < 1 || hours > 720) {
+        return res.status(400).json({ success: false, message: "hours must be a number between 1 and 720" });
+      }
+      const data = await vendorOrderAcceptanceService.setAcceptanceHours(hours, adminId, req.body?.note);
+      return res.json({ success: true, data });
+    } catch (e: any) {
+      return res.status(400).json({ success: false, message: e.message || "Failed to update acceptance settings" });
+    }
+  },
 };

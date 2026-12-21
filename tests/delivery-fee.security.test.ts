@@ -162,7 +162,8 @@ function stubConfirm(txn: Row | null, validation: Row, opts: { claimCount?: numb
   const s = stubber();
   const calls: string[] = [];
   s.set(paymentServiceDb.sSLCommerzTransaction, "findUnique", async () => clone(txn));
-  s.set(axios, "get", async () => ({ data: validation }));
+  // S-2/H-3: validation is a POST — val_id arrives in the URL-encoded body.
+  s.set(axios, "post", async () => ({ data: validation }));
   s.set(paymentServiceDb.payment, "findUniqueOrThrow", async () => ({ id: "PAYFEE", status: "PAID" }));
   trapOrderWrites(s);
   s.set(paymentServiceDb, "$transaction", async (fn: any) =>
@@ -232,6 +233,7 @@ test("confirmDeliveryFeePayment: a duplicate callback (claim count 0) writes not
 test("confirmDeliveryFeePayment: an already-PAID fee is idempotent — no gateway call, no write", async () => {
   const env = stubConfirm(FEE_TXN({ status: "PAID" }), VALID);
   const s = stubber();
+  s.set(axios, "post", async () => assert.fail("no validation call"));
   s.set(axios, "get", async () => assert.fail("no validation call"));
   try {
     await paymentService.confirmDeliveryFeePayment("T1", "VAL1", "U1");

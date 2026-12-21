@@ -60,6 +60,7 @@ function stubCod(riskScore: unknown, over: Row = {}) {
         findMany: async () => [{ status: "CONFIRMED" }],
       },
       vendorOrderStatusEvent: { create: async () => ({}) },
+      vendorOrderAcceptanceEvent: { create: async () => ({}) },
       auditLog: { create: async ({ data }: Row) => (writes.push(`audit:${data.action}`), data) },
     }),
   );
@@ -75,7 +76,7 @@ function fakeRes() {
 
 test("the threshold is the platform's existing one (placement auto-confirm < 60, system auto-confirm skips >= 60)", () => {
   assert.equal(COD_REVIEW_RISK_THRESHOLD, 60);
-  assert.match(read("services/order.service.ts"), /const autoConfirmCod = paymentMethod === PaymentMethod\.COD && riskScore < 60;/);
+  assert.match(read("services/order.service.ts"), /const autoConfirmCod = paymentMethod === PaymentMethod\.COD && riskScore < OrderService\.COD_REVIEW_THRESHOLD;/);
   assert.match(read("services/admin.order.service.ts"), /const riskScore = order\.riskScore\?\.toNumber\(\) \?\? 0;\s+if \(riskScore >= 60\)/);
 });
 

@@ -50,6 +50,7 @@ function world(opts: { paymentmethod?: string; payments?: Row[]; reservation?: R
         findMany: async () => [{ id: "VO1" }],
       },
       vendorOrderStatusEvent: { createMany: async () => ({ count: 1 }) },
+      vendorOrderAcceptanceEvent: { createMany: async () => ({ count: 1 }) },
       auditLog: { create: async ({ data }: Row) => (audits.push(data.action), data) },
     }),
   );

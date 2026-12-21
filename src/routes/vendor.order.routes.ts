@@ -94,6 +94,39 @@ router.patch(
   VendorOrderController.confirmReturnReceipt
 );
 
+/**
+ * Vendor requests cancellation of their own vendor order (out of stock,
+ * can't fulfil). Reviewed by an admin — nothing is cancelled here, and only
+ * this vendor's leg is ever affected.
+ * POST /api/vendor-orders/:vendorOrderId/cancel-request
+ * Body: { reason: string }
+ */
+router.post(
+  "/:vendorOrderId/cancel-request",
+  VendorOrderController.requestCancellation
+);
+
+/**
+ * Accept a CONFIRMED leg awaiting acceptance (P1-1). Guarded:
+ * only while acceptanceStatus='PENDING'; moves to PROCESSING.
+ * POST /api/vendor-orders/:vendorOrderId/accept
+ */
+router.post(
+  "/:vendorOrderId/accept",
+  VendorOrderController.acceptOrder
+);
+
+/**
+ * Reject a CONFIRMED leg awaiting acceptance (P1-1). Mandatory reason;
+ * flags the leg for admin review — no cancellation or stock effects.
+ * POST /api/vendor-orders/:vendorOrderId/reject
+ * Body: { reason: string }
+ */
+router.post(
+  "/:vendorOrderId/reject",
+  VendorOrderController.rejectOrder
+);
+
 // =====================================================
 // SHIPPING & COURIER
 // =====================================================
@@ -113,6 +146,19 @@ router.get(
  * GET /api/vendor-orders/:vendorOrderId/tracking
  */
 router.get("/:vendorOrderId/tracking", VendorOrderController.getTracking);
+
+// =====================================================
+// COMMISSION & EARNINGS
+// =====================================================
+
+/**
+ * Commission and earnings summary for a vendor order (vendor-only, ownership-checked)
+ * GET /api/vendor-orders/:vendorOrderId/commission-summary
+ */
+router.get(
+  "/:vendorOrderId/commission-summary",
+  VendorOrderController.getCommissionSummary,
+);
 
 // =====================================================
 // ORDER ITEMS

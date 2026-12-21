@@ -2922,6 +2922,53 @@ export class CourierService {
     }
   }
 
+  /**
+   * Cancel a RedX parcel (PATCH /parcels, status -> "cancelled").
+   * RedX answers "Request Accepted": acceptance, NOT confirmation that the
+   * parcel is cancelled — callers must treat a 2xx as REQUESTED and confirm
+   * later via tracking. success=false is a confirmed rejection.
+   */
+  async redxCancelParcel(
+    courierProviderId: string,
+    trackingId: string,
+    reason: string | undefined,
+    environment: CourierEnvironment
+  ) {
+    const credentials = await this.getPlatformCourierCredentials(courierProviderId, environment);
+    if (!credentials) throw new Error('Platform courier credentials not found');
+
+    const baseUrl =
+      environment === 'SANDBOX'
+        ? credentials.courier_providers.sandboxBaseUrl
+        : credentials.courier_providers.productionBaseUrl;
+
+    const url = `${baseUrl}/parcels`;
+
+    const response = await this.providerCall(
+      courierProviderId,
+      environment,
+      'parcel cancellation',
+      'BOOKING',
+      () =>
+        this.axiosInstance.patch(url, {
+          entity_type: 'parcel-tracking-id',
+          entity_id: trackingId,
+          update_details: {
+            property_name: 'status',
+            new_value: 'cancelled',
+            ...(reason ? { reason } : {}),
+          },
+        }, {
+          headers: {
+            'API-ACCESS-TOKEN': `Bearer ${credentials.bearerToken}`,
+            'Content-Type': 'application/json',
+          },
+        })
+    );
+
+    return response.data;
+  }
+
   // ==================== STEADFAST INTEGRATION ====================
   //
   // Base URL: https://portal.packzy.com/api/v1 (no separate sandbox — set
@@ -3923,6 +3970,124 @@ export class CourierService {
     });
 
     return { cancelled: true };
+  }
+
+  /** Environment a shipment was booked under: courier-order stamp, then
+   *  order stamp, then the live active environment. */
+  private async shipmentEnvironment(
+    courierOrderId: string,
+    orderId: string,
+  ): Promise<ActiveEnvironment> {
+    return (
+      (await getCourierOrderEnvironment(courierOrderId)) ??
+      (await getOrderEnvironment(orderId)) ??
+      (await getActiveEnvironment()).environment
+    );
+  }
+
+  /**
+   * Provider-side cancellation for a booked, pre-pickup shipment.
+   *
+   * cancelCourierOrder() only writes local state — it never tells the
+   * courier. This method closes that gap where a real provider API exists:
+   *
+   *  - RedX: PATCH /parcels status=cancelled. RedX answers "Request
+   *    Accepted" — that is acceptance, not confirmation, so a successful
+   *    call reports REQUESTED, never CONFIRMED. success=false reports
+   *    REJECTED.
+   *  - Pathao / Steadfast: neither exposes a verified cancel API
+   *    (Steadfast's nearest equivalent is a return request). They return
+   *    UNSUPPORTED with the manual action — never a fake success.
+   *
+   * Every attempt is audited in courier_tracking_history. This method is
+   * meant to run AFTER the order-cancellation transaction commits — it
+   * performs network I/O and must never run inside a Prisma transaction.
+   */
+  async cancelConsignmentAtProvider(
+    courierOrderId: string,
+    opts: { reason?: string } = {},
+  ): Promise<{
+    attempted: boolean;
+    result: 'CONFIRMED' | 'REQUESTED' | 'REJECTED' | 'UNSUPPORTED' | 'SKIPPED' | 'ERROR';
+    provider?: string;
+    detail?: string;
+  }> {
+    const co = await prisma.courierOrder.findUnique({
+      where: { id: courierOrderId },
+      include: { courier_providers: { select: { slug: true, name: true } } },
+    });
+    if (!co) {
+      return { attempted: false, result: 'SKIPPED', detail: 'courier order not found' };
+    }
+    const providerName = co.courier_providers?.name ?? co.courier_providers?.slug ?? 'unknown';
+
+    // Only a booked shipment that has not been picked up can still be
+    // cancelled provider-side. Unbooked intents (no tracking id), picked-up,
+    // delivered and returned shipments are skipped — returns use the
+    // provider return-request flow instead.
+    if (!co.courierTrackingId || co.pickedUpAt || co.deliveredAt || co.returnedAt) {
+      return { attempted: false, result: 'SKIPPED', provider: providerName, detail: 'no cancellable provider booking' };
+    }
+
+    const slug = (co.courier_providers?.slug ?? '').toLowerCase();
+    if (slug !== 'redx') {
+      return {
+        attempted: false,
+        result: 'UNSUPPORTED',
+        provider: providerName,
+        detail:
+          slug === 'steadfast'
+            ? 'Steadfast has no cancel API — raise a return request or cancel via the merchant panel'
+            : 'Provider cancel API not verified — cancel via the provider panel',
+      };
+    }
+
+    const environment = await this.shipmentEnvironment(co.id, co.orderId);
+
+    try {
+      const data = await this.redxCancelParcel(
+        co.courierProviderId,
+        co.courierTrackingId,
+        opts.reason,
+        environment,
+      );
+      const accepted = data?.success !== false;
+      const providerMessage = typeof data?.message === 'string' ? data.message : null;
+      await prisma.courierTrackingHistory.create({
+        data: {
+          courierOrderId: co.id,
+          status: co.status,
+          courierStatus: accepted
+            ? 'Cancel requested at provider'
+            : 'Cancel rejected by provider',
+          messageEn: accepted
+            ? 'Cancellation requested at RedX — awaiting provider confirmation.'
+            : 'RedX rejected the cancellation request.',
+          timestamp: new Date(),
+          rawData: { providerCancel: data ?? null },
+        },
+      });
+      return {
+        attempted: true,
+        result: accepted ? 'REQUESTED' : 'REJECTED',
+        provider: providerName,
+        detail: providerMessage ?? undefined,
+      };
+    } catch (error: any) {
+      const detail = error?.response?.data?.message || error?.message || 'provider call failed';
+      await prisma.courierTrackingHistory
+        .create({
+          data: {
+            courierOrderId: co.id,
+            status: co.status,
+            courierStatus: 'Cancel request failed',
+            messageEn: `Provider cancellation attempt failed: ${detail}`,
+            timestamp: new Date(),
+          },
+        })
+        .catch(() => {});
+      return { attempted: true, result: 'ERROR', provider: providerName, detail };
+    }
   }
 
   /**

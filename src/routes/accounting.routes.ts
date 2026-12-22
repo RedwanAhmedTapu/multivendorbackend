@@ -6,6 +6,7 @@ import { authenticateUser, authorizeRoles } from '../middlewares/auth.middleware
 import { blockVendorEmployees } from '../middlewares/permission.middleware.ts';
 import { requireFeatureForVendorSide } from '../modules/subscriptions/require-feature.middleware.ts';
 import { Decimal } from '@prisma/client/runtime/library';
+import { PAYMENT_ENVIRONMENT } from '../config/payment-environment.ts';
 
 const router = Router();
 const controller = new AccountingController();
@@ -1191,6 +1192,7 @@ router.get('/health', (req, res) => {
   res.json({
     success: true,
     message: 'Accounting service is running',
+    paymentEnvironment: PAYMENT_ENVIRONMENT,
     timestamp: new Date().toISOString(),
   });
 });

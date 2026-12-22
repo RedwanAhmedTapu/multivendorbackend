@@ -22,6 +22,7 @@
 import { Prisma } from "@prisma/client";
 import { randomInt } from "node:crypto";
 import { prisma, prismaDirect } from "../config/prisma.ts";
+import { PAYMENT_ENVIRONMENT as ENVIRONMENT } from "../config/payment-environment.ts";
 import { recordNotification } from "../lib/notify.ts";
 import { AppError } from "../middlewares/error.middleware.ts";
 import {
@@ -55,7 +56,7 @@ export function enforcementMode(raw: unknown = process.env.POS_SUBSCRIPTION_ENFO
   return String(raw ?? "").trim().toLowerCase() === "monitor" ? "monitor" : "enforce";
 }
 
-const ENVIRONMENT = process.env.NODE_ENV === "production" ? "PRODUCTION" : "SANDBOX";
+// ENVIRONMENT resolved via PAYMENT_ENVIRONMENT override (see config/payment-environment.ts).
 const SUPPORTED_GATEWAYS = ["SSLCOMMERZ", "EPS", "PAYSTATION"] as const;
 type Gateway = (typeof SUPPORTED_GATEWAYS)[number];
 export type CallbackOutcome = "paid" | "failed" | "cancelled" | "pending" | "unknown";

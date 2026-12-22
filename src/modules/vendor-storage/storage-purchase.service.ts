@@ -22,8 +22,9 @@ import { epsService } from "../../services/eps.service.ts";
 import { paystationService } from "../../services/paystation.service.ts";
 import { sameAmount } from "../pos-subscription/entitlement.ts";
 import { R2_CONFIG } from "../../lib/cloudflare-r2.ts";
+import { PAYMENT_ENVIRONMENT as ENVIRONMENT } from "../../config/payment-environment.ts";
 
-const ENVIRONMENT = process.env.NODE_ENV === "production" ? "PRODUCTION" : "SANDBOX";
+// ENVIRONMENT resolved via PAYMENT_ENVIRONMENT override (see config/payment-environment.ts).
 const SUPPORTED_GATEWAYS = ["SSLCOMMERZ", "EPS", "PAYSTATION"] as const;
 type Gateway = (typeof SUPPORTED_GATEWAYS)[number];
 export type StorageCallbackOutcome = "paid" | "failed" | "cancelled" | "pending" | "unknown";

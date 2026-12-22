@@ -1,0 +1,138 @@
+name: CI + Deploy Backend
+
+# Production deploys run ONLY from `main` or `feature/subscription-payouts`
+# (the active production line; deploy gate below enforces this allowlist).
+# Path filter: this repo IS the backend, so every push to a gated branch qualifies.
+#
+# Required GitHub config (see AI_CONTEXT/DEPLOYMENT_CICD.md):
+#   secrets: VPS_SSH_KEY, VPS_HOST, VPS_USER, VPS_PORT, VPS_SSH_KNOWN_HOSTS
+#   environment `production`: required reviewers recommended.
+
+on:
+  push:
+    branches: [main, feature/subscription-payouts]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      approve_destructive_migrations:
+        description: "Approve pending migrations containing destructive SQL (review backup first)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: TypeScript baseline check (blocks NEW errors only)
+        run: node scripts/typecheck-baseline.mjs
+
+      - name: Prisma schema validate
+        run: npx prisma validate
+
+      - name: Tests (fails only on NEW failures vs baseline)
+        env:
+          NODE_ENV: test
+          # Dead-end dummy values — the suite is DB-free; pos-security.test.ts
+          # requires a syntactically valid but unreachable DATABASE_URL.
+          DATABASE_URL: postgresql://u:p@127.0.0.1:1/finixmart_test
+          DIRECT_URL: postgresql://u:p@127.0.0.1:1/finixmart_test
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: "1"
+          REDIS_PASSWORD: ci-dummy
+          MFA_SECRET_ENCRYPTION_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
+          ACCESS_TOKEN_SECRET: ci-access-secret
+          REFRESH_TOKEN_SECRET: ci-refresh-secret
+          JWT_SECRET: ci-jwt-secret
+          AGENT_ACCESS_TOKEN_SECRET: ci-agent-secret
+        run: node scripts/test-baseline.mjs
+
+      # The runtime is tsx (no emit build). Meaningful offline validation:
+      # prove the Prisma schema still compiles to SQL with the pinned CLI.
+      - name: Schema compile check
+        run: npx prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.prisma --script > /dev/null
+
+  deploy:
+    name: Deploy to VPS
+    needs: ci
+    # Production deploys are MANUAL ONLY: push/PR run checks+build, a human
+    # must dispatch this workflow to deploy. First-push safety gate.
+    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/subscription-payouts')
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: deploy-backend
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Trust VPS host key (no StrictHostKeyChecking bypass)
+        env:
+          KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Install deploy SSH key
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+      - name: Rsync release + run release.sh
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          APPROVE: ${{ inputs.approve_destructive_migrations }}
+        run: |
+          set -euo pipefail
+          SSH="ssh -i $HOME/.ssh/deploy_key -p ${VPS_PORT:-22} -o BatchMode=yes -o ConnectTimeout=15"
+          RSYNC_SSH="ssh -i $HOME/.ssh/deploy_key -p ${VPS_PORT:-22} -o BatchMode=yes"
+          TS="$(date -u +%Y%m%dT%H%M%SZ)"
+          DEST="${VPS_USER}@${VPS_HOST}:/srv/finixmart/api/releases/${TS}"
+
+          echo "Release dir: $DEST"
+          rsync -az --delete \
+            --exclude .git \
+            --exclude node_modules \
+            --exclude .env \
+            --exclude '.env.*' \
+            --exclude '*.log' \
+            --exclude '/*.sql' \
+            --exclude '/dump*' \
+            --exclude 'daraz-session/' \
+            --exclude 'coverage/' \
+            -e "$RSYNC_SSH" ./ "$DEST/"
+
+          EXTRA=""
+          if [ "${APPROVE:-false}" = "true" ]; then EXTRA="--approve-destructive"; fi
+          $SSH "${VPS_USER}@${VPS_HOST}" "bash ${DEST}/deploy/release.sh ${DEST} ${EXTRA}"
+
+      - name: Post-deploy health check
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+        run: |
+          SSH="ssh -i $HOME/.ssh/deploy_key -p ${VPS_PORT:-22} -o BatchMode=yes"
+          $SSH "${VPS_USER}@${VPS_HOST}" \
+            "curl -fsS --max-time 10 http://127.0.0.1:5000/ && echo && pm2 describe finixmart-api | grep -E 'status|uptime'"

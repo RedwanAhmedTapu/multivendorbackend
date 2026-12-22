@@ -20,12 +20,13 @@ import { epsService } from "./eps.service.ts";
 import { paystationService } from "./paystation.service.ts";
 import { reconciliationOf, recordGatewayReport } from "./payment-reconciliation.ts";
 import { settleVerifiedPayment, stockHoldMeta, parseGatewayTimestamp } from "./payment-settlement.ts";
+import { PAYMENT_ENVIRONMENT as ENVIRONMENT } from "../config/payment-environment.ts";
 
 const prisma = new PrismaClient();
 /** Test seam (same pattern as payment.service's paymentServiceDb): lets DB-free tests stub this client. */
 export const paymentGatewayDb = prisma;
 
-const ENVIRONMENT = process.env.NODE_ENV === "production" ? "PRODUCTION" : "SANDBOX";
+// ENVIRONMENT resolved via PAYMENT_ENVIRONMENT override (see config/payment-environment.ts).
 
 /** Minimum gap between gateway re-verification calls for one payment (result-page polling). */
 const GATEWAY_RECHECK_MIN_INTERVAL_MS = 20_000;

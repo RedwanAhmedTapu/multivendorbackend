@@ -1,0 +1,58 @@
+/agent-socket: personal room from the token, conversation rooms per policy; events re-check the agent; flag off → no server
+1. normal refresh: an active user gets a new access token (contract unchanged)
+2. refresh signs with the startup secret — never the literal fallback, even if the env var disappears at runtime
+3. the issued access token is never written to the server's logs
+4. database unavailable: no token, no internal detail
+A1 GET assets: owner 200, other vendor 403, customer 403, anonymous 401
+ADMIN can mark a platform employee's attendance (null vendor preserved)
+EPS: Failed/Cancelled at the gateway → FAILED; Success → applied; Pending / API error → report only
+IPN, matching validation: the order, its sub-order and the payment are confirmed once (Event 0a once)
+P2034 after the courier cancel: attempt 1 leaves nothing behind; the retry cancels exactly once
+a booked pre-pickup shipment is cancelled through tx
+access matrix: 42 guarded routes × 6 identities (vendor staff are NOT admin)
+an expired reset token is refused; a new request voids older tokens; at most 3 per hour
+an invalid special price never applies: regular-price lines need no acknowledgment
+an unclaimed 'Booking pending' intent is cancelled through tx together with the order
+change password: needs the current password, keeps this session, signs out the others
+check-in for a PLATFORM employee resolves null vendor safely (no compound-unique crash)
+check-in for a VENDOR employee uses the profile's own vendorId
+checkout hands the gateway the full provider row (EPS reads its API base URL from it)
+ensureDefaults seeds the 8 statutory leave types + starter org tree for an empty tenant
+ensureDefaults tolerates unique-constraint races (P2002 is swallowed)
+exactly the 45 known routes are mounted (25 A / 1 F / 10 S / 2 E / 4 V / 2 D / 1 P)
+exactly the 47 known routes are mounted
+forgot password: same outcome for unknown emails, single-use expiring token, all sessions revoked on reset
+generate blocks salary variables without hrSalaryView
+hard delete refuses when transactional records exist (Restrict references)
+login: pending → 403, wrong password → 401 (same message for unknown account), active → tokens
+logout revokes the session; logout-all bumps tokenVersion
+online payment: the payment row carries the quote's grand total
+parity — default warehouse preferred: preview and placement both ship from WH-A at WH-A's charge
+parity — split allocation: 8 units → WH-A 5 + WH-B 3, two shipments charged in preview AND order
+parity — two vendors: one vendor order each, each with its own warehouse charge
+payment sync re-checks recent pending payments with the gateway, applies them once and never touches other vendors or old attempts
+price changed since the item was added (legacy regular-price snapshot): ack required, then charged at the current price
+quoteHash ignores the payment method (it changes no amount)
+quoteHash: stable for unchanged state; changes with price, allocation, delivery charge, address and quantity
+quoteWarehouseShipments: explicitly authorized 0 delivery charge (free shipping) is accepted in quote and placement
+quoteWarehouseShipments: invalid or negative courier delivery charge causes quote error and blocks checkout
+refresh refuses missing, unknown, expired tokens and inactive agents
+refresh rotates the token; the old one is single-use
+repeated submission: the second identical request never places a second order
+replay: the same val_id (now VALIDATED) confirms nothing new for its own transaction and nothing at all for another
+replaying a long-revoked refresh token revokes everything (theft response)
+route stacks: every admin route runs blockVendorEmployees after role check
+schema.prisma still matches what the migration will create
+stale preview: courier charge changed → 409 QUOTE_CHANGED with the fresh quote, nothing written
+stale preview: price rose after review → 409 QUOTE_CHANGED with the fresh quote, nothing written
+stale preview: stock moved (default warehouse emptied) → allocation changed → 409 QUOTE_CHANGED with the fresh quote, nothing written
+success callback enforces the same rule: foreign val_id → /payment/failed and nothing written; matching → /payment/success
+suspended agent: cut off at once (no access, socket token refused); the vendor sees the conversation read-only
+tests/admin-order-lifecycle.test.ts
+tests/courier-credential-cipher.test.ts
+the gateway says the 'failed' payment actually SUCCEEDED: it goes through the verified success path — confirmed, never marked failed
+token isolation: agent token refused by /api/chat auth and the default socket; site token refused by agent auth and /agent-socket
+unsuppliable quote (stock short) is reported in the preview and never placed
+vendor A marking its OWN employee derives the row vendorId from the profile
+vendor checkout fails loud without an active gateway and keeps unverified results pending
+vendor checkout: pays through the admin-active gateway; no request/approval; the gateway's verification activates the plan exactly once

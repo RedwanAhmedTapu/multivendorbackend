@@ -43,6 +43,10 @@ jobs:
         run: node scripts/typecheck-baseline.mjs
 
       - name: Prisma schema validate
+        env:
+          # Dead-end dummy values — validate only parses the schema, never connects.
+          DATABASE_URL: postgresql://u:p@127.0.0.1:1/finixmart_test
+          DIRECT_URL: postgresql://u:p@127.0.0.1:1/finixmart_test
         run: npx prisma validate
 
       - name: Tests (fails only on NEW failures vs baseline)
@@ -65,6 +69,9 @@ jobs:
       # The runtime is tsx (no emit build). Meaningful offline validation:
       # prove the Prisma schema still compiles to SQL with the pinned CLI.
       - name: Schema compile check
+        env:
+          DATABASE_URL: postgresql://u:p@127.0.0.1:1/finixmart_test
+          DIRECT_URL: postgresql://u:p@127.0.0.1:1/finixmart_test
         run: npx prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.prisma --script > /dev/null
 
   deploy:

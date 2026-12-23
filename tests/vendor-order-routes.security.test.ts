@@ -25,10 +25,14 @@ const ROUTES: [string, string][] = [
   ["get", "/revenue"],
   ["get", "/"],
   ["get", "/:vendorOrderId"],
+  ["get", "/:vendorOrderId/commission-summary"],
   ["patch", "/:vendorOrderId/status"],
   ["patch", "/:vendorOrderId/mark-for-delivery"],
   ["patch", "/:vendorOrderId/confirm-cod"],
   ["patch", "/:vendorOrderId/confirm-return-receipt"],
+  ["post", "/:vendorOrderId/cancel-request"],
+  ["post", "/:vendorOrderId/accept"], // P1-1 vendor acceptance
+  ["post", "/:vendorOrderId/reject"],
   ["get", "/:vendorOrderId/shipping-label"],
   ["get", "/:vendorOrderId/tracking"],
   ["get", "/:vendorOrderId/items"],
@@ -115,7 +119,7 @@ async function outcome(who: Who, method: string, path: string) {
   return "controller";
 }
 
-test("exactly the 11 vendor-order routes are mounted, after the two router-level guards", () => {
+test(`exactly the ${ROUTES.length} vendor-order routes are mounted, after the two router-level guards`, () => {
   const mounted = stack().filter((l) => l.route).flatMap((l) => Object.keys(l.route.methods).map((m) => `${m} ${l.route.path}`)).sort();
   assert.deepEqual(mounted, ROUTES.map(([m, p]) => `${m} ${p}`).sort());
   assert.equal(stack()[0].handle, authenticateUser);

@@ -22,7 +22,7 @@ const OK = { reservationIntact: true, paid: false };
 const VO = (over: Row = {}) => ({ status: "PENDING", order: { paymentmethod: "COD", riskScore: 10 }, courierOrders: [], courierOrderId: null, ...over });
 
 test("COD pending: confirm only when not under review and the stock is still reserved", () => {
-  assert.deepEqual(vendorOrderActions(VO(), OK), { nextStatus: null, canConfirmCod: true, canMarkForDelivery: false, canConfirmReturn: false, notes: [] });
+  assert.deepEqual(vendorOrderActions(VO(), OK), { nextStatus: null, canConfirmCod: true, canMarkForDelivery: false, canConfirmReturn: false, canRequestCancel: true, notes: [] });
   const review = vendorOrderActions(VO({ order: { paymentmethod: "COD", riskScore: 60 } }), OK);
   assert.deepEqual([review.canConfirmCod, review.notes], [false, ["COD_REVIEW_REQUIRED"]]);
   const released = vendorOrderActions(VO(), { reservationIntact: false, paid: false });
@@ -79,7 +79,7 @@ test("getById: refuses another vendor's order before deriving; attaches vendorAc
     await assert.rejects(VendorOrderService.getById("VO1", "V2"), /Unauthorized/);
     assert.equal(counted.length, 0, "nothing derived for a foreign order");
     const r: any = await VendorOrderService.getById("VO1", "V1");
-    assert.deepEqual(r.vendorActions, { nextStatus: null, canConfirmCod: false, canMarkForDelivery: false, canConfirmReturn: false, notes: ["STOCK_RELEASED"] });
+    assert.deepEqual(r.vendorActions, { nextStatus: null, canConfirmCod: false, canMarkForDelivery: false, canConfirmReturn: false, canRequestCancel: true, notes: ["STOCK_RELEASED"] });
     assert.equal(r.codReviewRequired, false);
     assert.deepEqual(counted[0], { orderId: "O1", status: "PAID" });
   } finally {

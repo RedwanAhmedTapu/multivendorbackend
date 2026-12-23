@@ -1,7 +1,7 @@
 // tests/admin-orders-routes.security.test.ts
 //
 // PHASE 1 (C2): vendor employees are blocked from the ENTIRE /api/admin-orders
-// router. Every one of the 23 routes is exercised through the REAL middleware
+// router. Every one of the routes is exercised through the REAL middleware
 // stack (router-level authenticateUser → authorizeRoles("ADMIN","EMPLOYEE") →
 // blockVendorEmployees, then each route's own middleware) for six identities:
 //   ADMIN                     → reaches the controller (courier-webhook-test included)
@@ -30,6 +30,9 @@ const ROUTES: [string, string][] = [
   ["get", "/statistics"],
   ["get", "/analytics"],
   ["get", "/"],
+  ["get", "/acceptance-queue"], // P1-1 vendor-acceptance review queue
+  ["get", "/acceptance-settings"],
+  ["put", "/acceptance-settings"],
   ["get", "/fraud-review"],
   ["get", "/payment-reconciliation"], // Phase 5: verified payments that could not be applied
   ["get", "/refunds"],
@@ -37,12 +40,18 @@ const ROUTES: [string, string][] = [
   ["get", "/refunds/:refundId"],
   ["get", "/vendor/:vendorId"],
   ["get", "/:id"],
+  ["get", "/:id/commission-summary"],
+  ["get", "/:id/vouchers"],
+  ["post", "/bulk"],
+  ["post", "/:id/notes"],
   ["patch", "/:id/confirm"],
   ["patch", "/:id/approve"],
   ["patch", "/:id/reject"],
   ["patch", "/:id/cancel"],
   ["patch", "/:id/status"],
   ["patch", "/:id/vendor-orders/:vendorOrderId/status"],
+  ["post", "/:id/vendor-orders/:vendorOrderId/acceptance-review"],
+  ["post", "/:id/vendor-orders/:vendorOrderId/cancel-request/:decision"],
   ["post", "/:id/refund"],
   ["patch", "/refunds/:refundId/approve"],
   ["patch", "/refunds/:refundId/reject"],
@@ -161,7 +170,7 @@ function expected(who: Who, path: string): string {
 
 // ── inventory and ordering ──────────────────────────────────────────────────
 
-test("exactly the 24 known routes are mounted", () => {
+test(`exactly the ${ROUTES.length} known routes are mounted`, () => {
   const mounted = stack()
     .filter((l) => l.route)
     .flatMap((l) => Object.keys(l.route.methods).map((m) => `${m} ${l.route.path}`))
@@ -181,9 +190,9 @@ test("router-level guards run first: authenticateUser → role check → blockVe
   assert.ok(firstRoute > 3, "no route is registered before the permission check");
 });
 
-// ── 23 routes × 6 identities ────────────────────────────────────────────────
+// ── 26 routes × 7 identities ────────────────────────────────────────────────
 
-test("access matrix: 23 routes × 7 identities through the real middleware", async () => {
+test(`access matrix: ${ROUTES.length} routes × 7 identities through the real middleware`, async () => {
   const restore = stubAuth();
   try {
     const mismatches: string[] = [];

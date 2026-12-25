@@ -186,6 +186,16 @@ router.post(
 );
 
 /**
+ * Manual pre-expiry reminder to the vendor for one pending leg.
+ * POST /api/admin-orders/:id/vendor-orders/:vendorOrderId/acceptance-reminder
+ * Cooldown-guarded; records a REMINDER_MANUAL acceptance event + audit log.
+ */
+router.post(
+  "/:id/vendor-orders/:vendorOrderId/acceptance-reminder",
+  AdminOrderController.sendAcceptanceReminder
+);
+
+/**
  * Decide a vendor's cancellation request for one vendor order
  * (approve cancels only that vendor leg; reject keeps it).
  * POST /api/admin-orders/:id/vendor-orders/:vendorOrderId/cancel-request/:decision

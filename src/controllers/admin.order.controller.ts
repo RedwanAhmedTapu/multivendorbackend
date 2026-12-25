@@ -121,6 +121,8 @@ export const AdminOrderController = {
         toDate: req.query.toDate as string | undefined,
         riskBand: req.query.riskBand as AdminOrderFilters["riskBand"],
         needsReview: req.query.needsReview === "true" || req.query.needsReview === "1",
+        sortBy: req.query.sortBy === "totalAmount" ? "totalAmount" : req.query.sortBy === "createdAt" ? "createdAt" : undefined,
+        sortOrder: req.query.sortOrder === "asc" ? "asc" : "desc",
       });
 
       return res.json({
@@ -1067,6 +1069,26 @@ async seedVendorCOA  (req: Request, res: Response) {
       return res.status(400).json({ success: false, message: 'action must be "REINSTATE" or "CANCEL"' });
     } catch (e: any) {
       return res.status(400).json({ success: false, message: e.message || "Acceptance review failed" });
+    }
+  },
+
+  /**
+   * Send a manual pre-expiry reminder to the vendor for one leg.
+   * POST /api/admin-orders/:id/vendor-orders/:vendorOrderId/acceptance-reminder
+   * Cooldown-guarded; records a REMINDER_MANUAL acceptance event.
+   */
+  async sendAcceptanceReminder(req: Request, res: Response) {
+    try {
+      const adminId = req.user?.rawId ?? req.user?.id;
+      if (!adminId) return res.status(401).json({ success: false, message: "Unauthorized" });
+      const { id: orderId, vendorOrderId } = req.params;
+      const result = await vendorOrderAcceptanceService.sendManualReminder(orderId, vendorOrderId, adminId);
+      return res.json({ success: true, data: result, message: result.delivered ? "Reminder sent to the vendor" : "Reminder recorded but delivery failed" });
+    } catch (e: any) {
+      const status = e?.code === "ACCEPTANCE_NOT_PENDING" || e?.code === "DEADLINE_PASSED" ? 409
+        : e?.code === "REMINDER_COOLDOWN" ? 429
+        : 400;
+      return res.status(status).json({ success: false, code: e?.code, message: e.message || "Couldn't send the reminder" });
     }
   },
 

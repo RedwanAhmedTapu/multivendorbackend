@@ -48,6 +48,8 @@ export const VendorOrderController = {
         fromDate: req.query.fromDate as string | undefined,
         toDate: req.query.toDate as string | undefined,
         acceptanceStatus: req.query.acceptanceStatus as string | undefined,
+        sortBy: req.query.sortBy === "subtotal" ? "subtotal" : req.query.sortBy === "createdAt" ? "createdAt" : undefined,
+        sortOrder: req.query.sortOrder === "asc" ? "asc" : "desc",
       });
 
       return res.json({

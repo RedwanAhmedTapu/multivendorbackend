@@ -45,6 +45,9 @@ export interface AdminOrderFilters {
   riskBand?: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
   /** "review" = PENDING orders awaiting an admin decision (same set as /fraud-review). */
   needsReview?: boolean;
+  /** Optional list sorting — whitelisted columns only. */
+  sortBy?: "createdAt" | "totalAmount";
+  sortOrder?: "asc" | "desc";
 }
 
 // ------------------------------------------------------------------
@@ -95,6 +98,9 @@ const orderListInclude = {
       subtotal: true,
       vendor: { select: { id: true, storeName: true } },
       items: { select: { quantity: true, price: true } },
+      // P1-1: lets the list flag legs awaiting/flagged for acceptance.
+      acceptanceStatus: true,
+      acceptanceDeadlineAt: true,
       courierOrderId: true,
       courierOrders: {
         orderBy: { createdAt: "desc" as const },
@@ -154,6 +160,9 @@ const orderDetailInclude = {
       // Per-vendor status timeline (VendorOrderStatusEvent) — who moved this
       // vendor order and when. Admin-only surface; never sent to customers.
       statusEvents: { orderBy: { createdAt: "asc" as const } },
+      // P1-1 acceptance history — full audit rows (actor ids included; this
+      // surface is admin-only).
+      acceptanceEvents: { orderBy: { createdAt: "asc" as const } },
     },
   },
   payments: { orderBy: { createdAt: "desc" as const } },
@@ -338,12 +347,17 @@ export const AdminOrderService = {
       ];
     }
 
+    const orderBy =
+      filters.sortBy === "totalAmount"
+        ? { totalAmount: (filters.sortOrder === "asc" ? "asc" : "desc") as "asc" | "desc" }
+        : { createdAt: (filters.sortOrder === "asc" ? "asc" : "desc") as "asc" | "desc" };
+
     const [orders, total] = await Promise.all([
       prisma.order.findMany({
         where,
         skip,
         take: limit,
-        orderBy: { createdAt: "desc" },
+        orderBy,
         include: orderListInclude,
       }),
       prisma.order.count({ where }),

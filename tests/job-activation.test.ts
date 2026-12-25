@@ -38,9 +38,12 @@ test("both flags set → all; the dedicated path must not also run (no duplicate
   );
 });
 
-test("the dedicated path registers exactly the acceptance timeout job set", () => {
+test("the dedicated path registers exactly the acceptance job set (timeout + reminders)", () => {
   const jobs = vendorOrderAcceptanceJobs();
-  assert.equal(jobs.length, 1);
-  assert.equal(jobs[0].name, "vendor-order:acceptance-timeout");
-  assert.equal(jobs[0].intervalMs, 5 * 60 * 1000);
+  assert.equal(jobs.length, 2);
+  assert.deepEqual(
+    jobs.map((j) => j.name).sort(),
+    ["vendor-order:acceptance-reminder", "vendor-order:acceptance-timeout"],
+  );
+  for (const j of jobs) assert.equal(j.intervalMs, 5 * 60 * 1000);
 });

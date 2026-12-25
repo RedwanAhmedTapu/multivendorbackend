@@ -9,7 +9,9 @@
 import { prismaDirect } from "../../config/prisma.ts";
 
 export const ACCEPTANCE_HOURS_SETTING_KEY = "vendor_order_acceptance_hours";
+export const REMINDER_COOLDOWN_SETTING_KEY = "vendor_order_acceptance_reminder_cooldown_minutes";
 export const DEFAULT_ACCEPTANCE_HOURS = 24;
+export const DEFAULT_REMINDER_COOLDOWN_MINUTES = 60;
 
 export async function resolveAcceptanceHours(db: any = prismaDirect): Promise<number> {
   try {
@@ -27,4 +29,18 @@ export async function resolveAcceptanceHours(db: any = prismaDirect): Promise<nu
 export async function resolveAcceptanceDeadline(db: any = prismaDirect): Promise<Date> {
   const hours = await resolveAcceptanceHours(db);
   return new Date(Date.now() + hours * 3600_000);
+}
+
+/**
+ * Manual-reminder cooldown (minutes). One REMINDER_MANUAL event per leg per
+ * window — automatic REMINDER_60M/REMINDER_15M events are unaffected.
+ */
+export async function resolveReminderCooldownMinutes(db: any = prismaDirect): Promise<number> {
+  try {
+    const row = await db.platformSettings.findUnique({ where: { key: REMINDER_COOLDOWN_SETTING_KEY } });
+    const parsed = parseInt(String(row?.value ?? ""), 10);
+    return Number.isFinite(parsed) && parsed >= 1 ? parsed : DEFAULT_REMINDER_COOLDOWN_MINUTES;
+  } catch {
+    return DEFAULT_REMINDER_COOLDOWN_MINUTES;
+  }
 }

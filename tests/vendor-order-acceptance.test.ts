@@ -352,10 +352,10 @@ test("timeout job: expires only CONFIRMED+PENDING+deadline-past legs; NULL deadl
     stub(prisma, "employee", { findMany: async () => [] }, restores);
 
     const jobs = vendorOrderAcceptanceJobs();
-    assert.equal(jobs.length, 1);
-    assert.equal(jobs[0].name, "vendor-order:acceptance-timeout");
-    assert.equal(jobs[0].intervalMs, 5 * 60 * 1000);
-    await jobs[0].run({ now: new Date(), signal: new AbortController().signal });
+    assert.equal(jobs.length, 2);
+    const timeoutJob = jobs.find((j) => j.name === "vendor-order:acceptance-timeout")!;
+    assert.equal(timeoutJob.intervalMs, 5 * 60 * 1000);
+    await timeoutJob.run({ now: new Date(), signal: new AbortController().signal });
 
     assert.equal(expired.acceptanceStatus, "EXPIRED");
     assert.ok(expired.expiredAt instanceof Date);
@@ -396,6 +396,226 @@ test("concurrency: accept-first makes the expire predicate miss (and vice versa)
     assert.equal(late.count, 0);
     assert.equal(row.acceptanceStatus, "ACCEPTED"); // accept wins, no contradictory EXPIRED
     assert.equal(db.events.filter((e) => e.event === "EXPIRED").length, 0);
+  } finally {
+    restores.reverse().forEach((r) => r());
+  }
+});
+
+// ------------------------------------------------------------- reminders --
+//
+// Pre-expiry reminders reuse vendor_order_acceptance_events as the audit +
+// idempotency record (REMINDER_60M / REMINDER_15M / REMINDER_MANUAL). These
+// tests stub prismaDirect delegates directly — no $transaction involved.
+
+function matchCond(row: Row, where: Row): boolean {
+  for (const [k, v] of Object.entries(where)) {
+    if (k === "order") continue;
+    if (v && typeof v === "object" && !(v instanceof Date)) {
+      const c = v as Row;
+      if ("in" in c && !c.in.includes(row[k])) return false;
+      if ("gt" in c && !(row[k] instanceof Date && row[k] > c.gt)) return false;
+      if ("lt" in c && !(row[k] instanceof Date && row[k] < c.lt)) return false;
+      if ("gte" in c && !(row[k] instanceof Date && row[k] >= c.gte)) return false;
+      if ("lte" in c && !(row[k] instanceof Date && row[k] <= c.lte)) return false;
+      continue;
+    }
+    if (row[k] !== v) return false;
+  }
+  return true;
+}
+
+function makeReminderDb(legs: Row[]) {
+  const events: Row[] = [];
+  const notifications: Row[] = [];
+  const auditLogs: Row[] = [];
+  let failNotify = false;
+  const db = {
+    vendorOrder: {
+      findUnique: async ({ where }: any) => legs.find((l) => l.id === where.id) ?? null,
+      findMany: async ({ where }: any) => legs.filter((l) => matchCond(l, where)),
+    },
+    vendorOrderAcceptanceEvent: {
+      create: async ({ data }: any) => {
+        const e = { id: `ev${events.length + 1}`, createdAt: new Date(), ...data };
+        events.push(e);
+        return e;
+      },
+      update: async ({ where, data }: any) => {
+        const e = events.find((x) => x.id === where.id);
+        if (e) Object.assign(e, data);
+        return e;
+      },
+      findFirst: async ({ where }: any) => events.find((e) => matchCond(e, where)) ?? null,
+      findMany: async ({ where }: any) => events.filter((e) => matchCond(e, where)),
+    },
+    platformSettings: { findUnique: async () => null }, // cooldown → default 60m
+    auditLog: { create: async ({ data }: any) => (auditLogs.push(data), data) },
+  };
+  return { db, events, notifications, auditLogs, setFailNotify: (v: boolean) => (failNotify = v), getFailNotify: () => failNotify };
+}
+
+function installReminderStubs(env: ReturnType<typeof makeReminderDb>, restores: (() => void)[]) {
+  stub(prismaDirect, "vendorOrder", env.db.vendorOrder, restores);
+  stub(prismaDirect, "vendorOrderAcceptanceEvent", env.db.vendorOrderAcceptanceEvent, restores);
+  stub(prismaDirect, "platformSettings", env.db.platformSettings, restores);
+  stub(prismaDirect, "auditLog", env.db.auditLog, restores);
+  // notifyVendor → createNotification uses the shared `prisma` client.
+  stub(prisma, "notification", {
+    create: async ({ data }: any) => {
+      if (env.getFailNotify()) throw new Error("realtime down");
+      const n = { id: `n${env.notifications.length + 1}`, ...data };
+      env.notifications.push(n);
+      return n;
+    },
+    findFirst: async () => null,
+  }, restores);
+}
+
+const reminderLeg = (deadlineOffsetMs: number, over: Row = {}): Row => ({
+  ...pendingLeg(),
+  id: "voR",
+  orderId: "oR",
+  order: { orderNumber: "FM-TEST-1" },
+  acceptanceDeadlineAt: new Date(Date.now() + deadlineOffsetMs),
+  ...over,
+});
+
+test("manual reminder: pending leg → REMINDER_MANUAL event, vendor notified, audit logged", async () => {
+  const leg = reminderLeg(30 * 60_000);
+  const env = makeReminderDb([leg]);
+  const restores: (() => void)[] = [];
+  try {
+    installReminderStubs(env, restores);
+    const out = await vendorOrderAcceptanceService.sendManualReminder("oR", "voR", "admin1");
+    assert.equal(out.delivered, true);
+    const ev = env.events.find((e) => e.event === "REMINDER_MANUAL");
+    assert.ok(ev);
+    assert.equal(ev.actorType, "ADMIN");
+    assert.equal(ev.actorId, "admin1");
+    assert.equal(ev.reason, "sent"); // stamped after successful notify
+    assert.equal(env.notifications.length, 1);
+    assert.equal(env.notifications[0].targetType, "VENDOR");
+    assert.equal(env.notifications[0].targetId, "v1");
+    assert.match(env.notifications[0].actionUrl, /vendorOrder=voR/);
+    assert.equal(env.notifications[0].meta.reminderType, "REMINDER_MANUAL");
+    assert.equal(env.auditLogs.length, 1);
+    assert.equal(env.auditLogs[0].action, "VENDOR_ORDER_ACCEPTANCE_REMINDER_SENT");
+    assert.equal(env.auditLogs[0].userId, "admin1");
+  } finally {
+    restores.reverse().forEach((r) => r());
+  }
+});
+
+test("manual reminder: cooldown blocks a second send within the window", async () => {
+  const leg = reminderLeg(30 * 60_000);
+  const env = makeReminderDb([leg]);
+  const restores: (() => void)[] = [];
+  try {
+    installReminderStubs(env, restores);
+    await vendorOrderAcceptanceService.sendManualReminder("oR", "voR", "admin1");
+    await assert.rejects(
+      () => vendorOrderAcceptanceService.sendManualReminder("oR", "voR", "admin1"),
+      (e: any) => e?.code === "REMINDER_COOLDOWN",
+    );
+    assert.equal(env.events.filter((e) => e.event === "REMINDER_MANUAL").length, 1);
+    assert.equal(env.notifications.length, 1);
+  } finally {
+    restores.reverse().forEach((r) => r());
+  }
+});
+
+test("manual reminder: rejected/expired/cancelled legs and passed deadlines are refused", async () => {
+  for (const [label, over, code] of [
+    ["accepted", { acceptanceStatus: "ACCEPTED", acceptedAt: new Date(), status: "PROCESSING" }, "ACCEPTANCE_NOT_PENDING"],
+    ["expired", { acceptanceStatus: "EXPIRED" }, "ACCEPTANCE_NOT_PENDING"],
+    ["cancelled", { status: "CANCELLED" }, "ACCEPTANCE_NOT_PENDING"],
+    ["deadline passed", { acceptanceDeadlineAt: new Date(Date.now() - 1000) }, "DEADLINE_PASSED"],
+    ["wrong order", {}, "LEG_ORDER_MISMATCH"],
+  ] as const) {
+    const leg = reminderLeg(30 * 60_000, over);
+    const env = makeReminderDb([leg]);
+    const restores: (() => void)[] = [];
+    try {
+      installReminderStubs(env, restores);
+      const orderId = label === "wrong order" ? "oOTHER" : "oR";
+      await assert.rejects(
+        () => vendorOrderAcceptanceService.sendManualReminder(orderId, "voR", "admin1"),
+        (e: any) => e?.code === code,
+        label,
+      );
+      assert.equal(env.events.length, 0, `${label}: no event written`);
+      assert.equal(env.notifications.length, 0, `${label}: no notification`);
+    } finally {
+      restores.reverse().forEach((r) => r());
+    }
+  }
+});
+
+test("auto reminders: 1h window sends REMINDER_60M; 15m window sends REMINDER_15M; both idempotent", async () => {
+  const now = new Date();
+  const leg60 = reminderLeg(30 * 60_000);   // 30m left → 60M window
+  const leg15 = { ...reminderLeg(10 * 60_000), id: "voS", orderId: "oS" }; // 10m left → 15M window
+  const legFar = { ...reminderLeg(3 * 3600_000), id: "voF", orderId: "oF" }; // 3h → nothing
+  const legDone = { ...reminderLeg(10 * 60_000), id: "voD", orderId: "oD", acceptanceStatus: "ACCEPTED", acceptedAt: now, status: "PROCESSING" };
+  const env = makeReminderDb([leg60, leg15, legFar, legDone]);
+  const restores: (() => void)[] = [];
+  try {
+    installReminderStubs(env, restores);
+    // "now" must be consistent — legs' deadlines were built from Date.now();
+    // use a fixed now ≈ real now so windows line up.
+    const out = await vendorOrderAcceptanceService.sendDueAutoReminders(now);
+    assert.equal(out.sent, 2);
+    const e60 = env.events.find((e) => e.vendorOrderId === "voR" && e.event === "REMINDER_60M");
+    const e15 = env.events.find((e) => e.vendorOrderId === "voS" && e.event === "REMINDER_15M");
+    assert.ok(e60 && e15);
+    assert.equal(e60.actorType, "SYSTEM");
+    assert.equal(e60.reason, "sent");
+    assert.equal(env.notifications.length, 2);
+    assert.ok(env.notifications.every((n) => n.targetType === "VENDOR"));
+
+    // Second run (retry / next tick): events already recorded → no resend.
+    const out2 = await vendorOrderAcceptanceService.sendDueAutoReminders(now);
+    assert.equal(out2.sent, 0);
+    assert.equal(env.notifications.length, 2);
+    assert.equal(env.events.length, 2);
+  } finally {
+    restores.reverse().forEach((r) => r());
+  }
+});
+
+test("auto reminders: late discovery inside 15m window sends only the urgent reminder", async () => {
+  const now = new Date();
+  const leg = reminderLeg(8 * 60_000); // 8m left, neither reminder sent yet
+  const env = makeReminderDb([leg]);
+  const restores: (() => void)[] = [];
+  try {
+    installReminderStubs(env, restores);
+    const out = await vendorOrderAcceptanceService.sendDueAutoReminders(now);
+    assert.equal(out.sent, 1);
+    assert.equal(env.events[0].event, "REMINDER_15M");
+    assert.equal(env.notifications.length, 1);
+  } finally {
+    restores.reverse().forEach((r) => r());
+  }
+});
+
+test("auto reminders: notification failure is recorded on the event, not retried silently", async () => {
+  const now = new Date();
+  const leg = reminderLeg(30 * 60_000);
+  const env = makeReminderDb([leg]);
+  const restores: (() => void)[] = [];
+  try {
+    installReminderStubs(env, restores);
+    env.setFailNotify(true);
+    const out = await vendorOrderAcceptanceService.sendDueAutoReminders(now);
+    assert.equal(out.sent, 0);
+    assert.equal(env.events.length, 1);
+    assert.match(env.events[0].reason, /^failed: /);
+    assert.equal(env.notifications.length, 0);
+    // Attempt is recorded → next run does not retry this leg.
+    const out2 = await vendorOrderAcceptanceService.sendDueAutoReminders(now);
+    assert.equal(out2.sent, 0);
+    assert.equal(env.events.length, 1);
   } finally {
     restores.reverse().forEach((r) => r());
   }

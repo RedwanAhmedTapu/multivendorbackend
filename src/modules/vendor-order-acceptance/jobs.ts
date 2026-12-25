@@ -15,6 +15,7 @@ import type { JobDefinition } from "../../jobs/job-runner.ts";
 import { prismaDirect } from "../../config/prisma.ts";
 import { notifyAdmins } from "../../lib/notify.ts";
 import { recordNotification } from "../../lib/notify.ts";
+import { vendorOrderAcceptanceService } from "./service.ts";
 
 const BATCH_SIZE = 200;
 const LOCK_TTL_MS = 2 * 60 * 1000;
@@ -81,6 +82,7 @@ export function vendorOrderAcceptanceJobs(): JobDefinition[] {
             title: "Order acceptance expired",
             message: `Vendor order ${vo.id} (order ${vo.orderId}) was not accepted before its deadline — awaiting admin review.`,
             orderId: vo.orderId,
+            actionUrl: `/admin-dashboard/order?focus=acceptance&order=${vo.orderId}&vendorOrder=${vo.id}`,
           }).catch(() => {});
           await recordNotification(prismaDirect, {
             data: {
@@ -95,6 +97,22 @@ export function vendorOrderAcceptanceJobs(): JobDefinition[] {
         }
         if (expired) {
           console.log(`[vendor-order-acceptance] expired ${expired} leg(s)`);
+        }
+      },
+    },
+    {
+      // Pre-expiry vendor reminders: REMINDER_60M (~1h before) and
+      // REMINDER_15M (~15m before), each at most once per leg — the audit
+      // event row is the idempotency record. Same runner/lock/gates as the
+      // timeout job (JOBS_ENABLED=1 or VENDOR_ACCEPTANCE_JOBS_ENABLED=1).
+      name: "vendor-order:acceptance-reminder",
+      intervalMs: 5 * 60 * 1000,
+      lockTtlMs: LOCK_TTL_MS,
+      run: async ({ now, signal }) => {
+        if (signal.aborted) return;
+        const result = await vendorOrderAcceptanceService.sendDueAutoReminders(now);
+        if (result.sent) {
+          console.log(`[vendor-order-acceptance] sent ${result.sent} reminder(s) across ${result.scanned} pending leg(s)`);
         }
       },
     },

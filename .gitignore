@@ -19,3 +19,5 @@ daraz_locations_*.xlsx
 
 # User-uploaded files — these are runtime data, not source.
 uploads/
+undefined/
+_tmp-*

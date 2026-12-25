@@ -33,6 +33,9 @@ const ROUTES: [string, string][] = [
   ["get", "/acceptance-queue"], // P1-1 vendor-acceptance review queue
   ["get", "/acceptance-settings"],
   ["put", "/acceptance-settings"],
+  ["get", "/acceptance-queue"], // P1-1 vendor-acceptance review queue
+  ["get", "/acceptance-settings"],
+  ["put", "/acceptance-settings"],
   ["get", "/fraud-review"],
   ["get", "/payment-reconciliation"], // Phase 5: verified payments that could not be applied
   ["get", "/refunds"],
@@ -44,6 +47,10 @@ const ROUTES: [string, string][] = [
   ["get", "/:id/vouchers"],
   ["post", "/bulk"],
   ["post", "/:id/notes"],
+  ["get", "/:id/commission-summary"],
+  ["get", "/:id/vouchers"],
+  ["post", "/bulk"],
+  ["post", "/:id/notes"],
   ["patch", "/:id/confirm"],
   ["patch", "/:id/approve"],
   ["patch", "/:id/reject"],
@@ -51,6 +58,7 @@ const ROUTES: [string, string][] = [
   ["patch", "/:id/status"],
   ["patch", "/:id/vendor-orders/:vendorOrderId/status"],
   ["post", "/:id/vendor-orders/:vendorOrderId/acceptance-review"],
+  ["post", "/:id/vendor-orders/:vendorOrderId/acceptance-reminder"],
   ["post", "/:id/vendor-orders/:vendorOrderId/cancel-request/:decision"],
   ["post", "/:id/refund"],
   ["patch", "/refunds/:refundId/approve"],
@@ -171,6 +179,7 @@ function expected(who: Who, path: string): string {
 // ── inventory and ordering ──────────────────────────────────────────────────
 
 test(`exactly the ${ROUTES.length} known routes are mounted`, () => {
+test(`exactly the ${ROUTES.length} known routes are mounted`, () => {
   const mounted = stack()
     .filter((l) => l.route)
     .flatMap((l) => Object.keys(l.route.methods).map((m) => `${m} ${l.route.path}`))
@@ -192,6 +201,7 @@ test("router-level guards run first: authenticateUser → role check → blockVe
 
 // ── 26 routes × 7 identities ────────────────────────────────────────────────
 
+test(`access matrix: ${ROUTES.length} routes × 7 identities through the real middleware`, async () => {
 test(`access matrix: ${ROUTES.length} routes × 7 identities through the real middleware`, async () => {
   const restore = stubAuth();
   try {

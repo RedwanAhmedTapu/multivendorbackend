@@ -313,6 +313,17 @@ const vendorOrderDetailInclude = {
     },
   },
   vendor: { select: { storeName: true, pickupAddress: true } },
+  // Per-vendor-leg history for the Activity tab. Vendor-safe projection:
+  // actorType is exposed (VENDOR/ADMIN/SYSTEM/CUSTOMER) but internal actor
+  // ids are never sent to the store.
+  statusEvents: {
+    orderBy: { createdAt: "asc" as const },
+    select: { id: true, fromStatus: true, toStatus: true, actorType: true, createdAt: true },
+  },
+  acceptanceEvents: {
+    orderBy: { createdAt: "asc" as const },
+    select: { id: true, event: true, actorType: true, reason: true, deadlineAt: true, createdAt: true },
+  },
 } as const;
 
 // ============================================================
@@ -426,12 +437,18 @@ export const VendorOrderService = {
       ];
     }
 
+    // Whitelisted sorting only — VendorOrder.createdAt / subtotal.
+    const orderBy =
+      filters.sortBy === "subtotal"
+        ? { subtotal: (filters.sortOrder === "asc" ? "asc" : "desc") as "asc" | "desc" }
+        : { createdAt: (filters.sortOrder === "asc" ? "asc" : "desc") as "asc" | "desc" };
+
     const [vendorOrders, total] = await Promise.all([
       prisma.vendorOrder.findMany({
         where,
         skip,
         take: limit,
-        orderBy: { createdAt: "desc" },
+        orderBy,
         include: vendorOrderListInclude,
       }),
       prisma.vendorOrder.count({ where }),
